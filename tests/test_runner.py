@@ -343,6 +343,39 @@ class MonitorRunnerTest(unittest.TestCase):
         self.assertIn("アラート: CPU 92%（80% 以上が 5 分）", messages)
         self.assertIn("アラートが解消しました", messages)
 
+    def test_missing_logo_keeps_running_and_is_logged_once_until_restored(self):
+        # 2026-11-15、ロゴの画像が無くても止めずにロゴなしで描き、無くなったときと戻ったときをログに残す
+        import tempfile
+        from dataclasses import replace
+        from pathlib import Path
+
+        from tests.test_server_monitor import config, status
+
+        with tempfile.TemporaryDirectory() as directory:
+            mark = Path(directory) / "mark.png"
+            cfg = replace(config(), logo=str(mark))
+            with self.assertLogs(cli.log, "INFO") as logs:
+                runner = cli.MonitorRunner(argparse.Namespace(flip=False, device="5.2", brightness=40, interval=0,
+                                                              portrait=False), cfg, reader=mock.Mock())
+                runner.status = status()
+                runner.display = mock.Mock(width=1280, height=720)
+                self.assertEqual(runner._render().size, (1280, 720))
+                runner._watch_logo()  # 無いままなら、繰り返し記録しない
+                Image.new("RGBA", (40, 40), (255, 255, 255, 255)).save(mark)  # 白一色の見本（本物のロゴは使わない）
+                runner._watch_logo()
+                runner._watch_logo()
+        messages = [r.getMessage() for r in logs.records]
+        self.assertEqual(messages, [f"ロゴの画像がありません（ロゴなしで描きます）: {mark}",
+                                    f"ロゴの画像が戻りました: {mark}"])
+        self.assertEqual(logs.records[0].levelname, "WARNING")
+
+    def test_missing_icon_folder_is_logged_at_start(self):
+        with self.assertLogs(cli.log, "WARNING") as logs:
+            runner = cli.Runner(make_args(icons="/nonexistent/icons"))
+        self.assertEqual(runner.icons, {})
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["アイコンのフォルダがありません（アイコンなしで描きます）: /nonexistent/icons"])
+
 
 class FitToTest(unittest.TestCase):
     def test_same_size_is_returned_as_is(self):
@@ -586,7 +619,7 @@ class ArgumentsTest(unittest.TestCase):
             self.assertEqual(monitor.call_args.args[0].location, 0x00111000)
         for argv in (["local", "--location", "zz"], ["local", "--location", "0x100000000"], ["local", "--device", "3.5"],
                      ["monitor", "--device", "5.2", "--location", "0x00111000"], ["local", "--demo", "normal"],
-                     ["local", "--interval", "59"], ["local", "--logo", "/nonexistent/logo.png"]):
+                     ["local", "--interval", "59"]):
             with self.subTest(argv=argv), mock.patch.object(cli, "cmd_local") as local, \
                     mock.patch.object(cli, "cmd_monitor") as monitor, mock.patch("sys.stderr"):
                 with self.assertRaises(SystemExit) as raised:
@@ -611,6 +644,12 @@ class ArgumentsTest(unittest.TestCase):
             self.assertEqual(cli.LocalRunner(args, reader=mock.Mock()).config.logo, args.logo)
             plain = argparse.Namespace(title="Mac mini", ssd="/Volumes/SSD")  # --logo が無い常駐（テストの引数など）
             self.assertIsNone(cli._local_config(plain).logo)
+
+    def test_local_logo_may_be_missing_when_the_resident_starts(self):
+        # 2026-11-15、画像が無くても起動する（ロゴなしで描く）。書き間違いは登録のスクリプトが止める
+        with mock.patch.object(cli, "cmd_local", return_value=0) as local:
+            self.assertEqual(cli.main(["local", "--logo", "/nonexistent/logo.png"]), 0)
+        self.assertEqual(local.call_args.args[0].logo, "/nonexistent/logo.png")
 
     def test_local_warnings_use_the_whole_header_row(self):
         # 2026-11-02、この Mac の状態の画面も、注意は見出しの行をまるごと使って大きく出す（ユーザーの指示）

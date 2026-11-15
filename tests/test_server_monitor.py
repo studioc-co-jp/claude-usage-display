@@ -79,16 +79,20 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(sm.ConfigError):
             sm.load_config("/nonexistent/monitor.toml")
 
-    def test_logo_is_relative_to_the_config_file_and_must_exist(self):
+    def test_logo_is_relative_to_the_config_file_and_may_be_missing(self):
+        # 2026-11-15、画像が無くても設定を読めるようにした（常駐はロゴなしで描く。Mac の再起動で画面を止めないため）
         self.assertIsNone(sm.load_config(str(EXAMPLE)).logo)
+        self.assertFalse(sm.load_config(str(EXAMPLE)).logo_missing())
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: [p.unlink() for p in folder.iterdir()] and None or folder.rmdir())
         path = folder / "monitor.toml"
         path.write_text(EXAMPLE.read_text().replace('title = "example.com"\n', 'title = "example.com"\nlogo = "mark.png"\n'))
-        with self.assertRaises(sm.ConfigError):
-            sm.load_config(str(path))
+        missing = sm.load_config(str(path))
+        self.assertEqual(missing.logo, str((folder / "mark.png").resolve()))
+        self.assertTrue(missing.logo_missing())
         (folder / "mark.png").write_bytes(b"")
-        self.assertEqual(sm.load_config(str(path)).logo, str((folder / "mark.png").resolve()))
+        self.assertEqual(sm.load_config(str(path)).logo, missing.logo)
+        self.assertFalse(missing.logo_missing())  # 画像を戻せば、読み直さなくても「ある」になる
 
     def write_acknowledged(self, lines: str) -> str:
         text = EXAMPLE.read_text().replace("[state.names]", f"[state.acknowledged]\n{lines}\n\n[state.names]", 1)

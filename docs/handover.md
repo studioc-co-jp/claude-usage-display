@@ -595,6 +595,20 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 - **入れたこと**: `pace.ORDER = (2, 1)`（`snapshot.meters` の 2 が Fable週次）。`snapshot` にその番号の枠が無ければ、`labels` の名前で「--」の段にする（それまでは番号の無い snapshot で落ちた）。見出しの名前は `pace.TITLE = "Claude Code Ultra"`（プランは API の応答から読まず、定数に書く）。`usage.parse_usage` の並びと、5 時間の枠の見張り（`Runner._watch_session`。無いことをログに残す）は変えていない。テストは `test_fable_is_on_top_and_weekly_below`・`test_title_is_claude_code_ultra` を足し、ほかを Fable の段で確かめる形に直した。README・CLAUDE.md・`--theme` の説明・README の画像も直した
 - **同じ日に見つかったこと**（ユーザーに報告した）: 3 つの常駐のログ（`~/Library/Logs/claude-usage-display*.log`）が 11/8 01:32 ごろにゴミ箱へ移され、その後ゴミ箱を空にして消えていた（常駐は消えたファイルに書き続けていた。`lsof` で確かめた）。アイコンのフォルダ（`~/Library/Application Support/claude-usage-display/`。`claude.png`・`reset.png`・`apple.png`・サイトのロゴ）もフォルダごと消え、ゴミ箱にも無かった。Claude のセッションの記録でこれらに触れていたのは 2 件で、どちらも読んだだけだった。常駐は起動のときにアイコンを読むので画面は変わっていなかったが、起動し直すと、サーバーの状態の常駐はロゴが無いため「logo の画像がありません」で起動しない。**ユーザーが Time Machine で戻すことを選んだ**（最新の世代は 11/11 13:53。ここからはマウントされておらず読めなかった）。戻るまで、常駐は起動し直さない
 
+### 4-36. ロゴの画像が無くても常駐を止めず、ロゴなしで描くようにした（2026-11-15）
+
+- **きっかけ**: §4-35 のアイコンのフォルダの消失。誰が消したかは確定しなかった（11/7 以降に更新された Claude の各セッションの記録 `~/.claude/projects/*/*.jsonl` と、hook の記録 `~/.claude/hooks/logs/decisions.jsonl` を調べ、これらのパスを消した操作は無かった）。2026-11-15 に、また消えたときの対策を 3 案（コードを変えてロゴなしで描く／フォルダを別の場所に控える／いまのまま）とその両方から聞き、**ユーザーが「ロゴなしで描く」（推奨）を選んだ**
+- **調べ直して分かったこと**: 画像が無いときに起動しないのは、サーバーの状態の常駐（`server_monitor._logo_path` の `ConfigError`）だけではなかった。この Mac の状態の常駐も、`--logo` の引数の検査（`__main__._logo_file` の `ArgumentTypeError`）で起動しなかった。利用枠の常駐は、無いアイコンを飛ばすだけで起動する（`gauge.load_icons`）。動いている間に消えても画面が変わらなかったのは、`monitor_screen._logo` が最初に読んだ画像を `lru_cache` に残していたため
+- **入れたこと**
+  - 設定の `logo` と `local --logo` は、画像が無くても読める（パスは絶対パスにして残す）。無いかどうかは `MonitorConfig.logo_missing()` で、描くたびに確かめる
+  - `monitor_screen._logo` は、画像が無ければ None を返し、ロゴを指定していないときと同じに描く（名前は左端から）。読んだ画像のキャッシュは `_load_logo` に分けた。描くたびにファイルを確かめるので、動いている間に消えると次の描き直しでロゴが消え、戻すと次の描き直しで出る
+  - `MonitorRunner._watch_logo`（`LocalRunner` も使う）が、起動のときと取得のたびに確かめ、無くなったときに警告「ロゴの画像がありません（ロゴなしで描きます）: …」、戻ったときに「ロゴの画像が戻りました: …」を 1 度ずつ残す
+  - 利用枠の常駐は、`--icons` のフォルダが無いとき、起動のときに警告「アイコンのフォルダがありません（アイコンなしで描きます）: …」を残す（アイコンは起動のときにだけ読む。戻した後は起動し直す）
+  - `monitor --preview`・`local --preview` は、画像が無いとき、ロゴなしで描いたことを標準エラーに出す
+  - **自動起動の登録のときは、これまでどおり止める**（`scripts/install-launch-agent.sh`。「ロゴの画像がありません: …」で 1 を返し、登録しない）。パスの書き間違いで、ロゴの出ない常駐を登録しないため
+- **テスト**: `test_missing_logo_draws_as_if_no_logo_was_set_and_comes_back_when_restored`（3 つの配置で、画像が無いときとロゴを指定しないときが 1 ピクセルも違わないこと、戻すと出ること）・`test_missing_logo_keeps_running_and_is_logged_once_until_restored`・`test_missing_icon_folder_is_logged_at_start`・`test_local_logo_may_be_missing_when_the_resident_starts`・`test_missing_logo_stops_before_registering`。`test_logo_is_relative_to_the_config_file_and_may_be_missing` は、画像が無いと `ConfigError` になることを確かめていたテストを書き直したもの。234 件すべて通過
+- **実際の設定での確かめ**: `monitor.toml` の値で 5.2 インチの画面を描き、`logo` を存在しないパスに差し替えた画面は、`logo` を外した画面と 1 ピクセルも違わなかった。ロゴのある画面との差は、見出しの名前の範囲（47〜294 × 21〜66 px）だけだった。アイコンのフォルダには触れていない
+
 ## 5. 残っている作業（上から順に）
 
 1〜5 は 2026-10-05 に終えた（README.md、CLAUDE.md、requirements.txt と .gitignore、自動起動の作成と登録、git の初期化と push）。

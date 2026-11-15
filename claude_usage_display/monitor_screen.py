@@ -11,7 +11,9 @@
   （どちらもユーザーが見本の画像で選んだ。縦置きは 2026-10-10・2026-10-11、横置きは 2026-10-15。横置きは
   それまで、リングの右に名前と大きな数字を出していた）
 - 設定に ``logo`` があれば、見出しの名前の左にロゴを出す。大きさと縦の位置は、利用枠の画面の 3.5 インチの
-  アイコンと同じ（20 ピクセル角の枠。名前の字の高さの中ほど）。地は黒と赤になるので、ロゴは白一色にする
+  アイコンと同じ（20 ピクセル角の枠。名前の字の高さの中ほど）。地は黒と赤になるので、ロゴは白一色にする。
+  画像のファイルが無いときは、ロゴを指定していないときと同じに描く（描くたびに確かめるので、戻せば次の描き直しで出る。
+  2026-11-15）
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
@@ -246,8 +249,15 @@ class _Shapes:
         return self.image.resize(self.size, Image.LANCZOS)
 
 
+def _logo(path: str | None) -> Image.Image | None:
+    """見出しのロゴ。指定が無いか、画像のファイルが無ければ None。"""
+    if path is None or not Path(path).is_file():
+        return None
+    return _load_logo(path)
+
+
 @lru_cache(maxsize=4)
-def _logo(path: str) -> Image.Image:
+def _load_logo(path: str) -> Image.Image:
     return load_mark(path)
 
 
@@ -361,7 +371,8 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
         shapes.ring(x + ring_x, y + ring_y, radius, ring_width, value, color, track)
     # 見出しの名前。横置きは監視の状態が名前と同じ行にあるので、名前が帯にかかるときは帯と文言を右へ寄せる
     # （名前が短ければ帯は中央のまま。ロゴを付ける前から、見本の example.com の末尾が帯に隠れていた）
-    title_left = layout.inset + (ICON_SIZE + ICON_GAP if config.logo else 0)
+    logo = _logo(config.logo)
+    title_left = layout.inset + (ICON_SIZE + ICON_GAP if logo else 0)
     same_row = layout.pill[1] < layout.title_baseline
     stamp = f"{status.fetched_at.astimezone(JST):%H:%M} " + ("時点" if fetch_error else "更新") if status else ""
     stamp_font = font(sized(layout.stamp_size), SMALL_WEIGHT)
@@ -441,9 +452,8 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     # 見出し
     ink = WHITE if red else LABEL
     if not big:
-        if config.logo:
-            paste_mark(image, _logo(config.logo), *at(layout.inset, layout.title_baseline - LOGO_RISE),
-                       sized(ICON_SIZE))
+        if logo:
+            paste_mark(image, logo, *at(layout.inset, layout.title_baseline - LOGO_RISE), sized(ICON_SIZE))
         draw.text(at(title_left, layout.title_baseline), config.title, font=title_font, fill=ink, anchor="ls")
         if stamp:
             draw.text(at(width - layout.inset, layout.title_baseline), stamp, font=stamp_font, fill=ink, anchor="rs")

@@ -107,6 +107,10 @@ class MonitorConfig:
         """確認済みの障害か（ID と、障害が始まった時刻が同じ）。"""
         return incident.since is not None and ((incident.kind, incident.name), _second(incident.since)) in self.acknowledged
 
+    def logo_missing(self) -> bool:
+        """``logo`` を指定しているのに、画像のファイルが無いか（無い間、画面はロゴなしで描く）。"""
+        return self.logo is not None and not Path(self.logo).is_file()
+
 
 @dataclass(frozen=True)
 class MetricValue:
@@ -209,14 +213,18 @@ class Assessment:
 
 
 def _logo_path(value, config_path: str) -> str | None:
-    """``logo`` の値を絶対パスにする。``~`` と、設定ファイルからの相対パスを使える。"""
+    """``logo`` の値を絶対パスにする。``~`` と、設定ファイルからの相対パスを使える。
+
+    画像が無くても誤りにしない（``MonitorConfig.logo_missing``。無い間はロゴなしで描く）。2026-11-08 にアイコンの
+    フォルダが消え、このままでは Mac を再起動したときに常駐が起動せず、画面が止まるところだった
+    （2026-11-15 ユーザーが決定。docs/handover.md §4-36）。パスの書き間違いは、自動起動の登録のときに止める
+    （scripts/install-launch-agent.sh）。
+    """
     if value is None:
         return None
     logo = Path(str(value)).expanduser()
     if not logo.is_absolute():
         logo = Path(config_path).resolve().parent / logo
-    if not logo.is_file():
-        raise ConfigError(f"logo の画像がありません: {logo}")
     return str(logo)
 
 

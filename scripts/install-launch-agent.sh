@@ -44,25 +44,35 @@ cd "$ROOT"
 # 本物の引数解析を通し、コマンドの本体だけを差し替えて起動はしない。monitor は設定ファイルも読んで確かめる。
 # --help（-h・--he などの省略形も）は説明を出すだけで登録しない。引数解析は説明を出すと 0 で終わるため、
 # 誤りなしと区別できず、2026-10-16 に run --help が常駐として登録された（利用枠の画面が一晩止まった）。
+# ロゴの画像（monitor の logo・local の --logo）が無いときも、パスの書き間違いとして登録の前に止める。
+# 常駐は、起動した後に画像が無くても止まらず、ロゴなしで描く（2026-11-15。docs/handover.md §4-36）。
 status=0
 "$PYTHON" - "$COMMAND" "$@" <<'EOF' || status=$?
 import sys
+from pathlib import Path
 
 import claude_usage_display.__main__ as cli
 
 
-def check_monitor(args):
-    try:
-        cli.load_config(args.config)
-    except cli.ConfigError as e:
-        print(e, file=sys.stderr)
+def check_logo(logo):
+    if logo is not None and not Path(logo).is_file():
+        print(f"ロゴの画像がありません: {logo}", file=sys.stderr)
         return 1
     return 0
 
 
+def check_monitor(args):
+    try:
+        config = cli.load_config(args.config)
+    except cli.ConfigError as e:
+        print(e, file=sys.stderr)
+        return 1
+    return check_logo(config.logo)
+
+
 cli.cmd_run = lambda args: 0
 cli.cmd_monitor = check_monitor
-cli.cmd_local = lambda args: 0
+cli.cmd_local = lambda args: check_logo(args.logo)
 try:
     code = cli.main(sys.argv[1:])
 except SystemExit as e:

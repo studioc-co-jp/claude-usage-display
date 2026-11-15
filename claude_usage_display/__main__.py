@@ -67,11 +67,19 @@ def _location(text: str) -> int:
 
 
 def _logo_file(text: str) -> str:
-    """--logo の値（画像のパス。``~`` を使える）。無いファイルは、常駐を登録する前に止める。"""
-    path = Path(text).expanduser().resolve()
-    if not path.is_file():
-        raise argparse.ArgumentTypeError(f"ロゴの画像がありません: {path}")
-    return str(path)
+    """--logo の値（画像のパス。``~`` を使える）を絶対パスにする。
+
+    画像が無くても誤りにしない（無い間はロゴなしで描き、ログに残す。``MonitorRunner._watch_logo``）。Mac を
+    再起動したときに画像が無いと、常駐が起動せず画面が止まるため（2026-11-15。docs/handover.md §4-36）。
+    パスの書き間違いは、自動起動の登録のときに止める（scripts/install-launch-agent.sh）。
+    """
+    return str(Path(text).expanduser().resolve())
+
+
+def _warn_missing_logo(config: MonitorConfig) -> None:
+    """--preview で、ロゴの画像が無くロゴなしで描いたことを伝える。"""
+    if config.logo_missing():
+        print(f"ロゴの画像がありません（ロゴなしで描きました）: {config.logo}", file=sys.stderr)
 
 
 def device_ids(device: str) -> str:
@@ -350,6 +358,9 @@ class Runner(_Resident):
         self.waiting_logged = False
         self.open_error: str | None = None
         self.icons = gauge.load_icons(args.icons) if getattr(args, "icons", None) else {}
+        if getattr(args, "icons", None) and not Path(args.icons).is_dir():
+            # 2026-11-08 にアイコンのフォルダが消え、3 日後まで気づかなかった（docs/handover.md §4-35・§4-36）
+            log.warning("アイコンのフォルダがありません（アイコンなしで描きます）: %s", args.icons)
         # Gemini（Antigravity）の枠。agy の実行に約 6 秒かかるので、Claude とは別の長い間隔で取る
         self.gemini_reader = AntigravityReader(getattr(args, "agy", None)) if getattr(args, "gemini", False) else None
         self.gemini: Snapshot | None = None
@@ -541,11 +552,26 @@ class MonitorRunner(_Resident):
         self.waiting_logged = False
         self.assessment = None
         self.next_fetch = 0.0
+        self.logo_missing = False
+        self._watch_logo()
         self._setup_presence()
 
     def request_stop(self, signum, _frame) -> None:
         log.info("終了の合図を受けました（%s）", signal.Signals(signum).name)
         self.stop.set()
+
+    def _watch_logo(self) -> None:
+        """ロゴの画像が無くなったときと戻ったときに、ログに残す。
+
+        無い間も常駐は止めず、ロゴなしで描く（``monitor_screen._logo``）。2026-11-08 にアイコンのフォルダが消えたとき、
+        常駐は起動のときに読んだ画像を出し続け、3 日後まで気づかなかった（2026-11-15。docs/handover.md §4-36）。
+        """
+        missing = self.config.logo_missing()
+        if missing and not self.logo_missing:
+            log.warning("ロゴの画像がありません（ロゴなしで描きます）: %s", self.config.logo)
+        elif not missing and self.logo_missing:
+            log.info("ロゴの画像が戻りました: %s", self.config.logo)
+        self.logo_missing = missing
 
     def _connect(self) -> bool:
         try:
@@ -600,6 +626,7 @@ class MonitorRunner(_Resident):
                 continue
             if time.monotonic() >= self.next_fetch:
                 self.assessment = self.fetch()
+                self._watch_logo()
                 self.next_fetch = time.monotonic() + self.args.interval
             red = self.assessment is not None and self.assessment.red
             away = self.presence.away()
@@ -686,8 +713,10 @@ def cmd_local(args) -> int:
             reading = local_monitor.build(local_monitor.demo_sample(args.demo, now), now)
         else:
             reading = local_monitor.LocalReader(args.ssd).fetch(now)
-        monitor_screen.render(reading.status, Assessment((), reading.warnings, frozenset()), _local_config(args),
+        config = _local_config(args)
+        monitor_screen.render(reading.status, Assessment((), reading.warnings, frozenset()), config,
                               note=reading.note).save(args.preview)
+        _warn_missing_logo(config)
         print(args.preview)
         return 0
     runner = LocalRunner(args)
@@ -743,6 +772,7 @@ def cmd_monitor(args) -> int:
         size = (1280, 720) if args.device == "5.2" else (480, 320)  # --device 5.2 なら 5.2 インチの大きさで描く
         layout = monitor_screen.layout_for(size, args.portrait)
         monitor_screen.render(status, assessment, config, error, layout=layout).save(args.preview)
+        _warn_missing_logo(config)
         print(args.preview)
         return 0
     runner = MonitorRunner(args, config)

@@ -376,6 +376,23 @@ class HeaderTest(unittest.TestCase):
                            if any(image.getpixel((x, y)) != background for y in row)]
                     self.assertTrue(ink and ink[0] >= left - 1, ink)
 
+    def test_missing_logo_draws_as_if_no_logo_was_set_and_comes_back_when_restored(self):
+        # 2026-11-15、画像が無いときは止めずにロゴなしで描く（2026-11-08 にアイコンのフォルダが消えた）
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: [p.unlink() for p in folder.iterdir()] and None or folder.rmdir())
+        mark = folder / "mark.png"
+        plain = sm.load_config(str(Path(sm.__file__).parents[1] / "monitor.example.toml"))
+        cfg = replace(plain, logo=str(mark))
+        st = status()
+        for layout in (ms.LANDSCAPE, ms.PORTRAIT, ms.LANDSCAPE_LARGE):
+            with self.subTest(layout=layout.size):
+                expected = ms.render(st, sm.assess(st, plain, NOW), plain, layout=layout).tobytes()
+                self.assertEqual(ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=layout).tobytes(), expected)
+        Image.new("RGBA", (40, 40), (0, 255, 0, 255)).save(mark)
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg)
+        center = (ms.LANDSCAPE.inset + ICON_SIZE // 2, round(ms.LANDSCAPE.title_baseline - ms.LOGO_RISE))
+        self.assertTrue(near(image.getpixel(center), (0, 255, 0)))  # 戻せば、次に描くときに出る
+
     def test_landscape_pill_moves_right_of_a_long_title(self):
         # 帯の左端（116）にかかる名前。直す前は、末尾が白い帯に隠れていた
         cfg = config(title="example.com")

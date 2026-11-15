@@ -1,7 +1,10 @@
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "install-launch-agent.sh"
@@ -29,6 +32,25 @@ class InstallScriptTest(unittest.TestCase):
         result = self.install("--brightness", "200")
         self.assertEqual(result.returncode, 2)
         self.assertNotIn("<plist", result.stdout)
+
+    def test_missing_logo_stops_before_registering(self):
+        # 常駐は画像が無くても止まらない（2026-11-15）ので、パスの書き間違いは登録の前に止める
+        result = self.install("--local", "--logo", "/nonexistent/logo.png")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ロゴの画像がありません: /nonexistent/logo.png", result.stderr)
+        self.assertNotIn("<plist", result.stdout)
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "monitor.toml"
+            config.write_text((ROOT / "monitor.example.toml").read_text().replace(
+                'title = "example.com"\n', 'title = "example.com"\nlogo = "mark.png"\n'))
+            result = self.install("--monitor", "--config", str(config))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("ロゴの画像がありません:", result.stderr)
+            self.assertNotIn("<plist", result.stdout)
+            Image.new("RGBA", (40, 40), (255, 255, 255, 255)).save(Path(directory) / "mark.png")
+            result = self.install("--monitor", "--config", str(config))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("<string>monitor</string>", result.stdout)
 
     def test_options_are_written_into_the_plist(self):
         result = self.install("--device", "5.2", "--brightness", "40")
