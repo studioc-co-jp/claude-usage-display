@@ -59,6 +59,22 @@ class MetricSpec:
     threshold: float
     period: int = 60       # 平均を取る秒数（CloudWatch のアラームの Period）
     datapoints: int = 1    # しきい値以上がこの回数続いたら赤にする（アラームの DatapointsToAlarm）
+    # 5.2 インチの画面で、名前の下に出す量（2026-11-21）。capacity_gb は容量（GB）で、使用量は割合 × 容量で出す
+    # （CloudWatch のエージェントは割合しか送っていないため）。note は決まった文言（例「2 vCPU」）
+    capacity_gb: float | None = None
+    note: str | None = None
+
+    def amount_lines(self, value: float | None) -> tuple[str, ...] | None:
+        """名前の下に出す量の行（``note`` と「使用量/容量 GB」）。どちらも設定に無ければ None。
+
+        容量が 10 GB 未満なら小数 1 桁（「1.8/3.7 GB」）、それ以上なら整数（「28/77 GB」）で出す。
+        """
+        lines = [self.note] if self.note else []
+        if self.capacity_gb:
+            digits = 1 if self.capacity_gb < 10 else 0
+            used = "--" if value is None else f"{self.capacity_gb * value / 100:.{digits}f}"
+            lines.append(f"{used}/{self.capacity_gb:.{digits}f} GB")
+        return tuple(lines) or None
 
     @property
     def stale_after(self) -> timedelta:
@@ -277,7 +293,9 @@ def load_config(path: str) -> MonitorConfig:
         metrics = tuple(
             MetricSpec(m["label"], m["namespace"], m["name"],
                        tuple(sorted((str(k), str(v)) for k, v in m.get("dimensions", {}).items())),
-                       float(m["threshold"]), int(m.get("period", 60)), int(m.get("datapoints", 1)))
+                       float(m["threshold"]), int(m.get("period", 60)), int(m.get("datapoints", 1)),
+                       float(m["capacity_gb"]) if "capacity_gb" in m else None,
+                       str(m["note"]) if "note" in m else None)
             for m in raw["metrics"])
         counters = tuple(
             CounterSpec(c["label"], c["namespace"], c["name"], float(c["alert_at"]),
@@ -301,6 +319,8 @@ def load_config(path: str) -> MonitorConfig:
     for spec in config.metrics:
         if spec.period < 60 or spec.period % 60 or spec.datapoints < 1:
             raise ConfigError(f"{spec.label}: period は 60 の倍数、datapoints は 1 以上にする")
+        if spec.capacity_gb is not None and spec.capacity_gb <= 0:
+            raise ConfigError(f"{spec.label}: capacity_gb は 0 より大きくする")
     return config
 
 

@@ -29,6 +29,23 @@ def status(values=(23, 61, 47, 3), age=timedelta(minutes=1), incidents=(), state
 
 
 class ConfigTest(unittest.TestCase):
+    def test_amount_lines_come_from_note_and_capacity(self):
+        # 2026-11-21、5.2 インチの名前の下の量。CloudWatch は割合しか持たないので、容量は設定に書く
+        cfg = sm.load_config(str(EXAMPLE))
+        self.assertEqual([(m.note, m.capacity_gb) for m in cfg.metrics],
+                         [("2 vCPU", None), (None, 3.7), (None, 80), (None, 2.0)])
+        cpu, memory, disk, swap = cfg.metrics
+        self.assertEqual(cpu.amount_lines(13), ("2 vCPU",))
+        self.assertEqual(memory.amount_lines(47.3), ("1.8/3.7 GB",))  # 10 GB 未満は小数 1 桁
+        self.assertEqual(disk.amount_lines(36.8), ("29/80 GB",))  # 10 GB 以上は整数
+        self.assertEqual(swap.amount_lines(None), ("--/2.0 GB",))  # 値が届いていない
+        self.assertIsNone(sm.MetricSpec("CPU", "n", "cpu", (), 80).amount_lines(13))  # どちらも無ければ出さない
+        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
+            f.write(EXAMPLE.read_text().replace("capacity_gb = 3.7", "capacity_gb = 0"))
+        self.addCleanup(Path(f.name).unlink)
+        with self.assertRaises(sm.ConfigError):
+            sm.load_config(f.name)
+
     def test_example_is_valid(self):
         cfg = sm.load_config(str(EXAMPLE))
         self.assertEqual([m.label for m in cfg.metrics], ["CPU", "メモリ", "ディスク", "スワップ"])

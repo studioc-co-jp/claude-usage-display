@@ -85,6 +85,9 @@ class _Layout:
     k: float = 1.0
     headings: tuple[tuple[float, float, str, int, int, str], ...] = ()
     counter_rows: _CounterRows | None = None
+    # 0 より大きければ、名前の下に量（``MetricSpec.amount_lines``）を ``threshold`` の位置と大きさで出し、その下に
+    # しきい値をこの大きさで出す（5.2 インチ。2026-11-21）。量が設定に無い項目は、これまでどおりしきい値だけ
+    threshold_after: int = 0
 
 
 LANDSCAPE = _Layout(
@@ -123,12 +126,12 @@ PORTRAIT = _Layout(
     cells=((0, 80), (160, 80), (0, 280), (160, 280)), ring=(80, 100, 56, 12), label=(80, 28, "ms", 18),
     number=(80, 112, 34, 16, True), threshold=(80, 184, "ms", 14), dividers=((160, 92, 160, 466), (16, 280, 304, 280)))
 
-# 5.2 インチ（1280×720）。高さの比 2.25 倍で描く（2026-11-03。docs/handover.md §4-25・§4-26）。
-# 見出しは横置きと同じ（帯は同じ幅 248 で中央）。その下を Apple の HIG の「関係する項目をまとめる」「重要なものを
+# 5.2 インチ（1280×720）。高さの比 2.25 倍で描く（2026-11-03。docs/handover.md §4-25・§4-26・§4-37）。
+# 見出しは横置きと同じ（帯は同じ幅 248 で中央）。
+# LANDSCAPE_LARGE_COUNTERS（2026-11-03〜11-21）は、その下を Apple の HIG の「関係する項目をまとめる」「重要なものを
 # 上と左に」（Layout）と、グループ化した一覧（Lists and tables）にならって 2 つにまとめた。上の「サーバー」は
 # 4 つのリングを横 1 列に、下の「サイト」は件数の行（5xx・PHP エラー）を、左に名前・中ほどに直近 24 時間の
-# 1 時間ごとの棒グラフ・右に件数で出す。ユーザーが見本で選んだ（それまでの 2×2 は §4-25）。寸法は 5.2 インチの
-# 見本のピクセルで書き、_px で 3.5 インチの寸法にする
+# 1 時間ごとの棒グラフ・右に件数で出す。寸法は 5.2 インチの見本のピクセルで書き、_px で 3.5 インチの寸法にする
 _K_LARGE = 720 / 320
 _W_LARGE = 1280 / _K_LARGE
 
@@ -138,8 +141,23 @@ def _px(value: float) -> float:
     return value / _K_LARGE
 
 
+_PILL_LARGE = (round(_W_LARGE / 2 - 124), 4, round(_W_LARGE / 2 + 124), 34)
+
+# 2026-11-21 から使っている 5.2 インチの配置（docs/handover.md §4-37）。ユーザーの指示「5.2 インチモニターを
+# Mac mini モニターと同じく、サークルの 4 項目のみにしたい」で、件数の行を外し、Mac mini（LANDSCAPE）と同じ 2×2 に
+# した。見本の 2 案から、横幅いっぱいに広げてリングを縦の上限（半径 60。上の段の上端 57 は異常の 2 行の帯の下端
+# 54 の下、下の段の下端 312）まで大きくする案を選んだ。名前の下は、Mac mini と同じく量（「1.8/3.7 GB」）にし、
+# 続く指示「下にしきい値をいれてみて」「しきい値のフォントサイズは少し小さくして」で、その下に一段小さいしきい値
+# （38 px の下に 32 px）を出す。名前と 2 行の字のまとまりは、リングの縦の中央にそろえた
 LANDSCAPE_LARGE = replace(
-    LANDSCAPE, size=(_W_LARGE, 320), k=_K_LARGE, pill=(round(_W_LARGE / 2 - 124), 4, round(_W_LARGE / 2 + 124), 34),
+    LANDSCAPE, size=(_W_LARGE, 320), k=_K_LARGE, pill=_PILL_LARGE,
+    cells=((20, 48), (_W_LARGE / 2, 48), (20, 183), (_W_LARGE / 2, 183)), ring=(60, 69, 60, 13),
+    label=(128, 55, "ls", 28), number=(60, 85, 46, 0, True), threshold=(128, 84, "ls", 17), threshold_after=14)
+
+# 2026-11-03〜11-21 の 5.2 インチの配置（4 つのリングを横 1 列、その下に件数の行）。戻せるよう残している
+# （layout_for は使わない）。件数は、画面に出さなくなった後も読み、警報の条件を満たせば画面全体を赤にする
+LANDSCAPE_LARGE_COUNTERS = replace(
+    LANDSCAPE, size=(_W_LARGE, 320), k=_K_LARGE, pill=_PILL_LARGE,
     # 「サイト」の小見出しを消し、「直近 24 時間」を左端にそろえ、縦の間を詰めた分でリングを外径 172→200 px・
     # 数字 61→70 px にした（同日、ユーザーの指示）
     cells=tuple((_px(190 + 300 * i), 0) for i in range(4)),  # リングの中心の x（区画は幅 300 px で 4 つ）
@@ -205,7 +223,7 @@ def _spark_span(rows: _CounterRows, specs, counters, k: float) -> tuple[float, f
 
 
 def layout_for(size: tuple[int, int], portrait: bool = False) -> _Layout:
-    """ディスプレイの大きさ（ピクセル）に合う配置。1280×720 は 5.2 インチの横置き、それ以外は 3.5 インチ。"""
+    """ディスプレイの大きさ（ピクセル）に合う配置。1280×720 は 5.2 インチの 2×2（2026-11-21 から）、それ以外は 3.5 インチ。"""
     if tuple(size) == (1280, 720):
         return LANDSCAPE_LARGE
     return PORTRAIT if portrait else LANDSCAPE
@@ -500,11 +518,17 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
         if sign:
             draw.text(at(left + number_width + gap, y + number_y), "%", font=unit_font, fill=faint, anchor="ls")
         detail = metrics[index].detail if metrics and metrics[index].detail is not None else None
-        lines = detail if detail is not None else (f"しきい値 {spec.threshold:g}%",)
+        threshold_line = f"しきい値 {spec.threshold:g}%"
+        amounts = spec.amount_lines(value) if detail is None and layout.threshold_after else None
+        lines = detail if detail is not None else amounts or (threshold_line,)
         line_step = max(DETAIL_LINE, threshold_size + 4)  # 14 ピクセルまでは 18、大きくしたら字に合わせて広げる
         for line_index, line in enumerate(lines):
             draw.text(at(x + threshold_x, y + threshold_y + line_step * line_index), line,
                       font=font(sized(threshold_size), SMALL_WEIGHT), fill=faint, anchor=threshold_anchor)
+        if amounts:  # 量の下に、一段小さいしきい値（5.2 インチ。2026-11-21）
+            below = threshold_y + line_step * (len(lines) - 1) + layout.threshold_after + 5
+            draw.text(at(x + threshold_x, y + below), threshold_line,
+                      font=font(sized(layout.threshold_after), SMALL_WEIGHT), fill=faint, anchor=threshold_anchor)
 
     # 小見出し（灰色）。異常の文言の帯にかかるものは描かない（2 行の帯は「サーバー」の小見出しまで伸びる）
     for hx, hy, text, size, weight, anchor in layout.headings:

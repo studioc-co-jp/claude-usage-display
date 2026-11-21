@@ -34,6 +34,9 @@ login = "ログイン"
 # period 秒ごとの平均で、しきい値以上が datapoints 回続いたら画面を赤にする（省略すると period 60・datapoints 1）。
 # CloudWatch のアラームと同じ Period と DatapointsToAlarm を書くと、アラームと同じ条件で赤になる。
 # 1 回だけの山では、リングだけが赤になる
+# 5.2 インチの画面では、名前の下に量を出せる（任意）。note は決まった文言、capacity_gb は容量（GB）で、使用量を
+# 割合 × 容量で「1.8/3.7 GB」のように出す（10 GB 以上は整数）。その下に一段小さくしきい値を出す。どちらも無い項目は
+# しきい値だけ。容量はサーバーから読まないので、プランやディスクを変えたら書き直す
 [[metrics]]
 label = "CPU"
 namespace = "CWAgent"
@@ -42,6 +45,7 @@ dimensions = { cpu = "cpu-total" }
 threshold = 80
 period = 60
 datapoints = 5   # 5 分続いたら
+note = "2 vCPU"
 
 [[metrics]]
 label = "メモリ"
@@ -50,6 +54,7 @@ name = "mem_used_percent"
 threshold = 85
 period = 60
 datapoints = 5
+capacity_gb = 3.7
 
 [[metrics]]
 label = "ディスク"
@@ -57,6 +62,7 @@ namespace = "CWAgent"
 name = "disk_used_percent"
 dimensions = { path = "/", device = "nvme0n1p1", fstype = "ext4" }
 threshold = 90
+capacity_gb = 80
 
 [[metrics]]
 label = "スワップ"
@@ -65,11 +71,12 @@ name = "swap_used_percent"
 threshold = 90
 period = 300
 datapoints = 3   # 5 分の平均が 3 回（15 分）続いたら
+capacity_gb = 2.0
 
 # 件数のメトリクス（任意・2 つまで）。ログのメトリクスフィルタの 5xx などの件数を、5 分ごとの合計で直近 24 時間分読む。
 # いちばん新しい 5 分間の合計が alert_at 以上なら、画面全体を赤にする（CloudWatch のアラームと同じ件数を書く）。
-# 5.2 インチの画面では、リングの下に直近 24 時間の件数と 1 時間ごとの棒グラフを出す（その時間に 5 分間の合計が
-# alert_at 以上になっていれば、棒と件数を赤にする）。値が届かない時間は 0 件とみなす（ログが来ない＝エラー 0 件）
+# 件数は画面には出さない（2026-11-21 まで 5.2 インチに出していた行は、monitor_screen.LANDSCAPE_LARGE_COUNTERS に
+# 残してある）。値が届かない時間は 0 件とみなす（ログが来ない＝エラー 0 件）
 [[counters]]
 label = "5xx エラー"
 namespace = "Example/Application"

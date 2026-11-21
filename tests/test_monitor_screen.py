@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from dataclasses import replace
+from unittest import mock
 from datetime import timedelta
 from pathlib import Path
 
@@ -92,13 +93,71 @@ class MonitorScreenTest(unittest.TestCase):
         _, _, radius, width = ms.LANDSCAPE.ring
         self.assertLess(ms.rounded(number_size).getlength("100"), 2 * (radius - width) - 6)  # 「100」もリングの内側に収まる
 
-    def test_large_layout_has_a_row_of_rings_and_the_counter_rows(self):
-        # 2026-11-03、5.2 インチは、4 つのリングを横 1 列に、その下に件数の行（5xx・PHP エラー）を置く
-        # （ユーザーが見本で選んだ。それまでの 2×2 は 2.25 倍の横置き）
+    def test_large_layout_is_two_by_two_like_the_mac_mini(self):
+        # 2026-11-21、5.2 インチを Mac mini（LANDSCAPE）と同じリング 4 つの 2×2 にした（ユーザーの指示。件数の行は外した）。
+        # 横幅いっぱいに広げ、リングを縦の上限（半径 60）まで大きくする案を見本から選んだ
         large = ms.LANDSCAPE_LARGE
         self.assertIs(ms.layout_for((1280, 720)), large)
         self.assertIs(ms.layout_for((480, 320)), ms.LANDSCAPE)
         self.assertIs(ms.layout_for((320, 480), portrait=True), ms.PORTRAIT)
+        self.assertIsNone(large.counter_rows)
+        self.assertEqual(large.headings, ())
+        cfg = config(counters=COUNTERS)
+        st = status_with_counters()
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=large)
+        self.assertEqual(image.size, (1280, 720))
+        _, cy, radius, width = large.ring
+        tops = sorted({y for _, y in large.cells})
+        self.assertGreater(tops[0] + cy - radius, ms.BIG_BOX[2][1])  # 上の段は異常の 2 行の帯の下
+        self.assertLessEqual(tops[1] + cy + radius, 320 - 8)  # 下の段は画面の下端の手前
+        self.assertLess(tops[0] + cy + radius, tops[1] + cy - radius)  # 上下の段のリングは重ならない
+        self.assertLess(ms.rounded(large.number[2]).getlength("100"), 2 * (radius - width) - 6)
+        # 左の列の字（いちばん長い「しきい値 90%」「ディスク」）は、右の列のリングの手前で止まる
+        lefts = sorted({x for x, _ in large.cells})
+        text_right = lefts[0] + large.threshold[0] + max(
+            ms.font(large.label[3], 6).getlength("ディスク"),
+            ms.font(large.threshold[3], ms.SMALL_WEIGHT).getlength("28/77 GB"),
+            ms.font(large.threshold_after, ms.SMALL_WEIGHT).getlength("しきい値 90%"))
+        self.assertLess(text_right + 10, lefts[1])
+        self.assertLess(lefts[1] + large.threshold[0] + ms.font(large.label[3], 6).getlength("スワップ"),
+                        large.size[0] - 10)
+
+    def test_large_layout_shows_the_amount_and_a_smaller_threshold_below_the_name(self):
+        # 2026-11-21、名前の下に Mac mini と同じく量（「1.8/3.7 GB」）を出し、その下に一段小さいしきい値を出す
+        # （ユーザーの指示「下にしきい値をいれてみて」「しきい値のフォントサイズは少し小さくして」。38 px と 32 px）
+        large = ms.LANDSCAPE_LARGE
+        self.assertEqual((round(large.threshold[3] * large.k), round(large.threshold_after * large.k)), (38, 32))
+        specs = (replace(sm.MetricSpec("CPU", "n", "cpu", (), 80), note="2 vCPU"),
+                 replace(sm.MetricSpec("メモリ", "n", "mem", (), 85), capacity_gb=3.7),
+                 replace(sm.MetricSpec("ディスク", "n", "disk", (), 90), capacity_gb=77),
+                 sm.MetricSpec("スワップ", "n", "swap", (), 90))  # 量を設定しない項目は、しきい値だけ
+        cfg = config(metrics=specs)
+        st = status(values=(13, 46, 37, 65), cfg=cfg)
+        drawn = []
+        original = ms.ImageDraw.ImageDraw.text
+
+        def record(draw, xy, text, *args, **kwargs):
+            drawn.append((text, kwargs["font"].size))
+            return original(draw, xy, text, *args, **kwargs)
+
+        with mock.patch.object(ms.ImageDraw.ImageDraw, "text", record):
+            ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=large)
+        self.assertIn(("2 vCPU", 38), drawn)
+        self.assertIn(("1.7/3.7 GB", 38), drawn)
+        self.assertIn(("28/77 GB", 38), drawn)
+        self.assertIn(("しきい値 80%", 32), drawn)
+        self.assertIn(("しきい値 90%", 38), drawn)  # スワップ（量なし）は、しきい値を量の位置と大きさで出す
+        # 3.5 インチ（横置き）は、量を設定していても、これまでどおりしきい値だけ
+        drawn.clear()
+        with mock.patch.object(ms.ImageDraw.ImageDraw, "text", record):
+            ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE)
+        self.assertNotIn("2 vCPU", [text for text, _ in drawn])
+        self.assertIn("しきい値 80%", [text for text, _ in drawn])
+
+    def test_counters_layout_has_a_row_of_rings_and_the_counter_rows(self):
+        # 2026-11-03〜11-21 の 5.2 インチは、4 つのリングを横 1 列に、その下に件数の行（5xx・PHP エラー）を置いた
+        # （ユーザーが見本で選んだ。戻せるよう LANDSCAPE_LARGE_COUNTERS に残している）
+        large = ms.LANDSCAPE_LARGE_COUNTERS
         cfg = config(counters=COUNTERS)
         st = status_with_counters()
         big = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=large)
@@ -125,7 +184,7 @@ class MonitorScreenTest(unittest.TestCase):
         # 見出しなので、しきい値との間（45 ピクセル）より、「5xx エラー」との間（32 ピクセル）を狭くする
         cfg = config(counters=COUNTERS)
         st = status_with_counters()
-        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE)
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE_COUNTERS)
         inked = [y for y in range(440, 620) if any(min(image.getpixel((x, y))) > 60 for x in range(60, 400))]
         starts = [inked[0]] + [b for a, b in zip(inked, inked[1:]) if b - a > 1]
         ends = [a for a, b in zip(inked, inked[1:]) if b - a > 1]
@@ -138,10 +197,10 @@ class MonitorScreenTest(unittest.TestCase):
         # 2026-11-04、「項目名と下のしきい値の間をもう少し隙間空けて」（ユーザーの指示）。字の形の間は 5→11 ピクセル
         cfg = config(counters=COUNTERS)
         st = status_with_counters()
-        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE)
-        k = ms.LANDSCAPE_LARGE.k
-        x0 = round(ms.LANDSCAPE_LARGE.cells[0][0] * k)  # 1 つ目（CPU）の列の中央
-        label_y, threshold_y = ms.LANDSCAPE_LARGE.label[1] * k, ms.LANDSCAPE_LARGE.threshold[1] * k
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE_COUNTERS)
+        k = ms.LANDSCAPE_LARGE_COUNTERS.k
+        x0 = round(ms.LANDSCAPE_LARGE_COUNTERS.cells[0][0] * k)  # 1 つ目（CPU）の列の中央
+        label_y, threshold_y = ms.LANDSCAPE_LARGE_COUNTERS.label[1] * k, ms.LANDSCAPE_LARGE_COUNTERS.threshold[1] * k
         inked = [y for y in range(round(label_y - 40), round(threshold_y + 10))
                  if any(min(image.getpixel((x, y))) > 60 for x in range(x0 - 90, x0 + 90))]
         gaps = [b - a - 1 for a, b in zip(inked, inked[1:]) if b - a > 1]
@@ -151,8 +210,8 @@ class MonitorScreenTest(unittest.TestCase):
     def test_counter_rows_show_the_total_and_red_bars_for_alarmed_hours(self):
         cfg = config(counters=COUNTERS)
         st = status_with_counters(hourly_5xx=(0,) * 21 + (1, 3, 12), alarmed_5xx=(False,) * 23 + (True,))
-        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE)
-        k, rows = ms.LANDSCAPE_LARGE.k, ms.LANDSCAPE_LARGE.counter_rows
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE_COUNTERS)
+        k, rows = ms.LANDSCAPE_LARGE_COUNTERS.k, ms.LANDSCAPE_LARGE_COUNTERS.counter_rows
         bottom = rows.spark[2]
         spark_x, spark_right = ms._spark_span(rows, COUNTERS, st.counters, k)
         spark_w = spark_right - spark_x
@@ -171,8 +230,8 @@ class MonitorScreenTest(unittest.TestCase):
         # 2026-11-04、5xx エラーと PHP エラーの行の間の罫線を消した（ユーザーの指示）。行の境目の高さは黒だけ
         cfg = config(counters=COUNTERS)
         st = status_with_counters()
-        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE)
-        k, rows = ms.LANDSCAPE_LARGE.k, ms.LANDSCAPE_LARGE.counter_rows
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE_COUNTERS)
+        k, rows = ms.LANDSCAPE_LARGE_COUNTERS.k, ms.LANDSCAPE_LARGE_COUNTERS.counter_rows
         y = round((rows.top + rows.height) * k)
         self.assertTrue(all(image.getpixel((x, y)) == BACKGROUND for x in range(round(rows.left * k), round(rows.right * k))))
 
@@ -181,8 +240,8 @@ class MonitorScreenTest(unittest.TestCase):
         # 左端を行の間でそろえる。「5xx」は「PHP」より狭いので、そろえないと 10 ピクセルずれる
         cfg = config(counters=COUNTERS)
         st = status_with_counters()
-        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE)
-        k, rows = ms.LANDSCAPE_LARGE.k, ms.LANDSCAPE_LARGE.counter_rows
+        image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE_COUNTERS)
+        k, rows = ms.LANDSCAPE_LARGE_COUNTERS.k, ms.LANDSCAPE_LARGE_COUNTERS.counter_rows
         spark_x = ms._spark_span(rows, COUNTERS, st.counters, k)[0]
 
         def runs(index):
@@ -212,11 +271,11 @@ class MonitorScreenTest(unittest.TestCase):
         # 指示）。棒グラフの 0 の線の両端を、名前の字の右端・件数の数字の字の左端から、同じ 40 ピクセル（5.2 インチ）
         # あけた所にする。2 行の両端はそろい、件数の桁が増えると右端が縮む
         cfg = config(counters=COUNTERS)
-        k, rows = ms.LANDSCAPE_LARGE.k, ms.LANDSCAPE_LARGE.counter_rows
+        k, rows = ms.LANDSCAPE_LARGE_COUNTERS.k, ms.LANDSCAPE_LARGE_COUNTERS.counter_rows
         ends = {}
         for total in (2, 1234):
             st = status_with_counters(hourly_5xx=(0,) * 23 + (total,))
-            image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE)
+            image = ms.render(st, sm.assess(st, cfg, NOW), cfg, layout=ms.LANDSCAPE_LARGE_COUNTERS)
             spans, gaps = [], []
             for index in range(2):
                 top = rows.top + rows.height * index
@@ -243,7 +302,7 @@ class MonitorScreenTest(unittest.TestCase):
         assessment = sm.assess(st, cfg, NOW)
         self.assertTrue(assessment.red)
         self.assertEqual(assessment.alerts[0], "5xx エラー 11 件（5 分間）")
-        for layout in (ms.LANDSCAPE_LARGE, ms.LANDSCAPE):
+        for layout in (ms.LANDSCAPE_LARGE, ms.LANDSCAPE_LARGE_COUNTERS, ms.LANDSCAPE):  # 件数の行が無い画面も赤
             image = ms.render(st, assessment, cfg, layout=layout)
             self.assertEqual(image.getpixel((2, image.height - 2)), RED)
 
@@ -254,7 +313,7 @@ class MonitorScreenTest(unittest.TestCase):
         long = "トップ 本文に必要な文字列が無い状態が続いていて、再読み込みしても戻らない"
         st = status_with_counters()
         assessment = sm.Assessment((long,), (), frozenset())
-        layout = replace(ms.LANDSCAPE_LARGE, headings=((26.7, 54.2, "サーバー", 12, 6, "ls"),))
+        layout = replace(ms.LANDSCAPE_LARGE_COUNTERS, headings=((26.7, 54.2, "サーバー", 12, 6, "ls"),))
         image = ms.render(st, assessment, cfg, layout=layout)
         k = layout.k
         _hx, hy, _text, size, _w, _a = layout.headings[0]

@@ -609,6 +609,17 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 - **テスト**: `test_missing_logo_draws_as_if_no_logo_was_set_and_comes_back_when_restored`（3 つの配置で、画像が無いときとロゴを指定しないときが 1 ピクセルも違わないこと、戻すと出ること）・`test_missing_logo_keeps_running_and_is_logged_once_until_restored`・`test_missing_icon_folder_is_logged_at_start`・`test_local_logo_may_be_missing_when_the_resident_starts`・`test_missing_logo_stops_before_registering`。`test_logo_is_relative_to_the_config_file_and_may_be_missing` は、画像が無いと `ConfigError` になることを確かめていたテストを書き直したもの。234 件すべて通過
 - **実際の設定での確かめ**: `monitor.toml` の値で 5.2 インチの画面を描き、`logo` を存在しないパスに差し替えた画面は、`logo` を外した画面と 1 ピクセルも違わなかった。ロゴのある画面との差は、見出しの名前の範囲（47〜294 × 21〜66 px）だけだった。アイコンのフォルダには触れていない
 
+### 4-37. 5.2 インチのサーバーの状態の画面を、リング 4 つの 2×2 にした（2026-11-21）
+
+- **ユーザーの指示**: 「5.2 インチモニターを macmini モニターと同じく、サークルの 4 項目のみにしたい」。きっかけは、「いま 5.2 インチに表示している項目以外に表示できる監視項目を教えて」への回答（2026-11-17。メール送信・SMS・アプリ固有の件数・請求の見込み・Cloudflare の集計など。画面には足さなかった）
+- **見本**: いまの画面と 2 案を、正常と異常（2 行の帯）で並べて見せた。案 1 は Mac mini の配置をそのまま 2.25 倍して中央に置く（左右に約 100 px の余白。異常の文言が 2 行になる）、案 2 は同じ並びを横幅いっぱいに広げ、リングを縦の上限（半径 60＝外径 270 px。上の段の上端は異常の 2 行の帯の下端 54 の下、下の段の下端は画面の下端 320 の手前）まで大きくし、名前・数字・しきい値も大きくする。**ユーザーが案 2 を選んだ**（推奨）
+- **名前の下の行**: ユーザーが「小さい文字はしきい値ではなく macmini と同じように 100/200GB のようにしたい」と指示した。Mac mini の画面（`local_monitor.build`）は「1.8/3.7 GB」のように使用量/容量を出す。サーバーの CloudWatch（`CWAgent`）は割合しか送っておらず、容量・使用量のメトリクスは 0 点だった（`mem_total`・`mem_used`・`swap_used`・`disk_total`・`disk_used` などを 11/21 に表示用の鍵で読んで確かめた）。続けて「下にしきい値をいれてみて」「しきい値のフォントサイズは少し小さくして」と指示があり、使用量の下に一段小さいしきい値を出した（5.2 インチで使用量 38 px・しきい値 32 px と 29 px の 2 案から、**ユーザーが 32 px を選んだ**）
+- **容量の出どころ**: ユーザーが「monitor.toml に書く」（推奨）を選んだ。`MetricSpec.capacity_gb`（容量 GB。使用量は割合 × 容量。10 GB 未満は小数 1 桁、以上は整数）と `note`（決まった文言。CPU は「2 vCPU」）。この Mac の `monitor.toml` には、メモリ・ディスク・スワップの容量と CPU のコア数を書いた（値と出典はサービス側の非公開の資料の 2026-11-17 の実測。具体の値はここに書かない。メモリ `server-monitor-private-sources.md`）。**サーバーのプランやディスクを変えたら、`monitor.toml` を書き直す**（書き直さないと GB の値だけがずれる。割合とリングの色は正しいまま）。本番には手を入れていない
+- **件数（5xx・PHP エラー）**: 画面から外した。ユーザーが「赤にする」（推奨）を選んだので、`[[counters]]` は読み続け、5 分間の合計が `alert_at` 以上なら画面全体を赤にする（帯に「5xx エラー 11 件（5 分間）」）。理由は §4-26 の 10/06 の件（アプリのコンテナのメモリ上限での強制終了。4 つのリングには出ず、5xx でしか分からなかった）
+- **入れたこと**: `monitor_screen.LANDSCAPE_LARGE` を 2×2 に作り直した（リング 60・太さ 13・名前 28・数字 46・使用量 17・しきい値 `threshold_after=14`、5.2 インチで 38 px と 32 px）。それまでの配置は `LANDSCAPE_LARGE_COUNTERS` に残した（`layout_for` は使わない）。`_Layout.threshold_after` が 0 より大きく、項目に `amount_lines` があれば、使用量とその下のしきい値を出す。量の無い項目は、しきい値を使用量の位置と大きさで 1 行出す。3.5 インチの 2 つの配置は変えていない（変更前後のコードで、見本の 3 通り×横置き・縦置きが 1 ピクセルも違わないことを確かめた）
+- **テスト**: `test_large_layout_is_two_by_two_like_the_mac_mini`・`test_large_layout_shows_the_amount_and_a_smaller_threshold_below_the_name`・`test_amount_lines_come_from_note_and_capacity`。件数の行のテストは `LANDSCAPE_LARGE_COUNTERS` で確かめる形にし、件数の異常で赤になるテストに 2×2 を足した。237 件すべて通過
+- **README の画像**: `monitor-1280x720.png` を作り直した。同時に、3.5 インチの `monitor-normal.png`・`monitor-alert.png`・`monitor-jobs.png`・`monitor-portrait.png` も作り直した（11/3 の Mac mini の配置変更の後、描き直されておらず、いまの描画と違っていた。コードは変えていない）
+
 ## 5. 残っている作業（上から順に）
 
 1〜5 は 2026-10-05 に終えた（README.md、CLAUDE.md、requirements.txt と .gitignore、自動起動の作成と登録、git の初期化と push）。
