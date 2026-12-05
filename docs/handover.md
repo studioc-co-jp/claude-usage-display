@@ -97,7 +97,7 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 | `weekly_all` | weekly | 3% | 週次 |
 | `weekly_scoped` | weekly | 0%（model `Fable`） | Fable週次 |
 
-- 各要素に `severity`（観測値は `normal` だけ）と `is_active`（いま効いている枠が 1 つだけ true）がある。色はこの `severity` を使わず、自前のしきい値（70% で注意色、90% で危険色）で決めている。`normal` 以外の値を観測できていないため
+- 各要素に `severity`（観測値は `normal` だけ）と `is_active`（いま効いている枠が 1 つだけ true）がある。色はこの `severity` を使わず、自前のしきい値（80% で注意色、90% で危険色。2026-12-05 に注意色を 70% から変えた。§4-38）で決めている。`normal` 以外の値を観測できていないため
 - 旧来の `five_hour` / `seven_day`（`utilization`）も返る。`seven_day_opus` / `seven_day_sonnet` は null だった。トップレベルには用途不明の項目が多数ある。社内コード名と見られる名前が並ぶため、**fixtures にも記事にも載せない**
 - **`resets_at` は、同じ時刻のリセットでも取得のたびに 1 秒未満前後する。**2026-10-15 に 3 回取ると、週次（`weekly_all`）は 01:00:00.38・01:00:00.22・01:00:00.02（UTC）、Fable 週次（`weekly_scoped`）は 3 回とも 01:00:00 ちょうどだった。2026-10-05 の取得（fixtures）では週次が 00:59:59.96。週次の秒の端数は、同じ応答の 5 時間の枠（09:40:00.38 など）とほぼ同じで、取得した時刻の端数に合わせて動いていた。分を切り捨てて表示していたため、同じ 10:00 のリセットが週次だけ 9:59 と出た（5.2 インチを見たユーザーの指摘）。表示は最も近い分に丸める（`render.nearest_minute`。ゲージ型・横棒の画面とも。「あと…」も丸めた時刻から数える）
 - **トークンは読むだけで、リフレッシュしない。**tokscale は更新結果を書き戻して Claude Code のログインを壊した（`claude.rs` 265〜273 行目のコメント、tokscale #1001）。期限切れ（401/403）のときは「ログイン切れ（Claude Code を起動すると戻ります）」と表示する
@@ -129,8 +129,8 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 
   | 用途 | HIG の名前 | Default (dark) |
   |---|---|---|
-  | 通常（70% 未満） | Blue | 0, 145, 255 |
-  | 注意（70% 以上） | Orange | 255, 146, 48 |
+  | 通常（80% 未満） | Blue | 0, 145, 255 |
+  | 注意（80% 以上） | Orange | 255, 146, 48 |
   | 危険（90% 以上） | Red | 255, 66, 69 |
   | 補足の文字 | Gray | 142, 142, 147 |
   | さらに控えめな文字 | Gray (2) | 99, 99, 102 |
@@ -619,6 +619,12 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 - **入れたこと**: `monitor_screen.LANDSCAPE_LARGE` を 2×2 に作り直した（リング 60・太さ 13・名前 28・数字 46・使用量 17・しきい値 `threshold_after=14`、5.2 インチで 38 px と 32 px）。それまでの配置は `LANDSCAPE_LARGE_COUNTERS` に残した（`layout_for` は使わない）。`_Layout.threshold_after` が 0 より大きく、項目に `amount_lines` があれば、使用量とその下のしきい値を出す。量の無い項目は、しきい値を使用量の位置と大きさで 1 行出す。3.5 インチの 2 つの配置は変えていない（変更前後のコードで、見本の 3 通り×横置き・縦置きが 1 ピクセルも違わないことを確かめた）
 - **テスト**: `test_large_layout_is_two_by_two_like_the_mac_mini`・`test_large_layout_shows_the_amount_and_a_smaller_threshold_below_the_name`・`test_amount_lines_come_from_note_and_capacity`。件数の行のテストは `LANDSCAPE_LARGE_COUNTERS` で確かめる形にし、件数の異常で赤になるテストに 2×2 を足した。237 件すべて通過
 - **README の画像**: `monitor-1280x720.png` を作り直した。同時に、3.5 インチの `monitor-normal.png`・`monitor-alert.png`・`monitor-jobs.png`・`monitor-portrait.png` も作り直した（11/3 の Mac mini の配置変更の後、描き直されておらず、いまの描画と違っていた。コードは変えていない）
+
+### 4-38. 利用枠の画面のオレンジを、70% 以上から 80% 以上にした（2026-12-05）
+
+- **ユーザーの指示**: 「claudeのモニターでバーが黄色、赤になるタイミングは？」への回答（70% 以上でオレンジ、90% 以上で赤）を受けて、「オレンジ80%以上にしよう」
+- **入れたこと**: `render.WARNING_AT = 80`（`CRITICAL_AT = 90` は変えていない）。3 つの利用枠の画面（`pace`・ゲージ型・`classic`）が同じ定数を使う。サーバーの状態の画面とこの Mac の状態の画面は、別のしきい値なので変わらない
+- **見本の値**: `preview --demo` の週次を 74% から 84% にした（74% のままだと青になり、README の画像とテストでオレンジの段が確かめられないため）。README の利用枠の画像 5 枚を作り直した
 
 ## 5. 残っている作業（上から順に）
 

@@ -136,7 +136,7 @@ THEMES = {"gauge": gauge.render, "classic": _classic, "pace": pace.render}
 def _demo_snapshot(now: datetime, model: str) -> Snapshot:
     return Snapshot((
         Meter("5時間", 26, now + timedelta(hours=1, minutes=5)),
-        Meter("週次", 74, now + timedelta(days=6, hours=17)),
+        Meter("週次", 84, now + timedelta(days=6, hours=17)),
         Meter(f"{model}週次", 93, now + timedelta(days=6, hours=17)),
     ), now)
 

@@ -9,7 +9,7 @@ NOW = datetime(2026, 11, 3, 13, 10, tzinfo=timezone.utc)  # JST 22:10
 SIZE = (1280, 720)
 
 
-def snapshot(session=26.0, weekly=74.0, scoped=93.0):
+def snapshot(session=26.0, weekly=84.0, scoped=93.0):
     return Snapshot((Meter("5時間", session, NOW + timedelta(hours=1, minutes=5)),
                      Meter("週次", weekly, NOW + timedelta(days=3, hours=5)),
                      Meter("Fable週次", scoped, NOW + timedelta(days=3, hours=5))), NOW)
@@ -37,7 +37,7 @@ class PaceTest(unittest.TestCase):
         blue = gauge.layout_for(SIZE).blue
         self.assertTrue(near(image.getpixel((round(left + (right - left) * 0.20), y)), blue))  # 26% の手前は塗る
         self.assertFalse(near(image.getpixel((round(left + (right - left) * 0.40), y)), blue))  # 26% より先は地
-        self.assertTrue(near(image.getpixel((round(left + (right - left) * 0.5), bar_row(WEEKLY))), gauge.ORANGE))  # 74%
+        self.assertTrue(near(image.getpixel((round(left + (right - left) * 0.5), bar_row(WEEKLY))), gauge.ORANGE))  # 84%
 
     def test_fable_is_on_top_and_weekly_below(self):
         # 2026-11-11、Ultra を続けることにしたユーザーの指示で、上の段を 5時間から Fable の週次に替えた
@@ -45,10 +45,10 @@ class PaceTest(unittest.TestCase):
         self.assertEqual((FABLE, WEEKLY), (0, 1))
         image = pace.render(snapshot(session=99.0, scoped=26.0), NOW, size=(480, 320))
         s = 320 / pace.HEIGHT
-        x = round((pace.MARGIN + (1280 - 2 * pace.MARGIN) * 0.5) * 480 / 1280)  # 26% より先、74% より手前
+        x = round((pace.MARGIN + (1280 - 2 * pace.MARGIN) * 0.5) * 480 / 1280)  # 26% より先、84% より手前
         top, bottom = image.getpixel((x, round(bar_row(0) * s))), image.getpixel((x, round(bar_row(1) * s)))
         self.assertFalse(near(top, gauge.ORANGE) or near(top, gauge.RED))  # 上の段は Fable の 26%（5時間の 99% ではない）
-        self.assertTrue(near(bottom, gauge.ORANGE))  # 下の段は週次の 74%
+        self.assertTrue(near(bottom, gauge.ORANGE))  # 下の段は週次の 84%
 
     def test_title_is_claude_code_ultra(self):
         # 2026-11-11、「ヘッダーの文字を Claude Code Ultra にしよう」（ユーザーの指示）

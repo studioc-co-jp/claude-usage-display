@@ -61,7 +61,7 @@ class GaugeRenderTest(unittest.TestCase):
         self.assertEqual(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)), gauge.CARD)
 
     def test_ring_color_follows_severity(self):
-        image = gauge.render(snapshot(26, 74, 93), NOW)
+        image = gauge.render(snapshot(26, 84, 93), NOW)
         label_y, ring_y, *_rest, content_height = gauge.content_rows()
         for index, expected in enumerate((gauge.BLUE, gauge.ORANGE, gauge.RED)):
             left, top, right, bottom = gauge.card_box(index)
@@ -117,7 +117,7 @@ class LargeGaugeTest(unittest.TestCase):
         self.assertGreater(self.LAYOUT.card_width, gauge.CARD_WIDTH * 2.25)
 
     def test_ring_color_follows_severity(self):
-        image = gauge.render(snapshot(26, 74, 93), NOW, size=self.SIZE)
+        image = gauge.render(snapshot(26, 84, 93), NOW, size=self.SIZE)
         _label, ring_y, *_rest, content_height = gauge.content_rows(self.LAYOUT)
         radius, width = self.LAYOUT.ring_px()
         for index, expected in enumerate((self.LAYOUT.blue, gauge.ORANGE, gauge.RED)):

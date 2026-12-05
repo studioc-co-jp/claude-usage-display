@@ -29,7 +29,7 @@ WARNING = (0xFA, 0xB2, 0x19)
 CRITICAL = (0xD0, 0x3B, 0x3B)
 TRACK_MIX = 0.28  # 塗っていない部分は、塗りの色を背景へ 72% 寄せる
 
-WARNING_AT = 70
+WARNING_AT = 80
 CRITICAL_AT = 90
 
 MARGIN_X = 16
