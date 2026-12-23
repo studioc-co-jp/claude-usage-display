@@ -10,9 +10,10 @@
 - メモリ: 使用率は ``100 - kern.memorystatus_level``。リングの色は割合ではなく ``kern.memorystatus_vm_pressure_level``
   （1 正常・2 警告・4 危険）で決める。macOS（圧縮が有効）の逼迫の判定は、圧縮されずに残るメモリの量で決まり、
   割合を使っていないため（xnu ``osfmk/vm/vm_pageout.c`` の ``VM_PRESSURE_NORMAL_TO_WARNING``）
-- ディスク・SSD: ``kCFURLVolumeAvailableCapacityKey``（いま実際に空いている量。ディスクユーティリティの「空き」と同じ）。
-  2026-12-24 に ``…ForImportantUsageKey``（macOS が消せると申告する分を足した空き）から変えた。申告の量は内訳が
-  分からず、ファイルの増減が無くても大きく動くため（``docs/handover.md`` §4-39）
+- ディスク・SSD: ``kCFURLVolumeAvailableCapacityForImportantUsageKey``（purge で空く見込みの分を含む空き。
+  CoreFoundation の ``CFURL.h``）。スナップショットなど自動で空く分まで「使用中」に数えない（自動で空く分を
+  使用中に数えると、足りているのに不足に見えるため。2026-12-24 ユーザーが決定）。スナップショットを消した直後は、
+  macOS が計算し直すまで実際より低く出る（``docs/handover.md`` §4-39）
 - 見出しの行: 普段は最後のバックアップの時刻（緑）。異常があればその内容（オレンジ）。異常は、メモリの逼迫
   （スワップの量を添える）・熱による性能の制限・内蔵 SSD の SMART・バックアップが古いこと
 - メモリの逼迫を見出しに出すのは、段階 4（危険）か、段階 2（警告）でスワップの読み書きが続いているときだけ
@@ -277,7 +278,7 @@ def swap_rate(before: tuple[float, int] | None, now: float, pages: int, page_siz
 
 
 def volume(path: str) -> tuple[int, int] | None:
-    """（全体, 実際の空き）。macOS が消せると申告する分は含めない。つながっていなければ None。"""
+    """（全体, purge で空く見込みの分を含む空き）。つながっていなければ None。"""
     if path != "/" and not os.path.ismount(path):  # 外したあとに残った空のフォルダを、内蔵の値で読まないように
         return None
     cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -295,7 +296,7 @@ def volume(path: str) -> tuple[int, int] | None:
         return None
     try:
         values = []
-        for key in ("kCFURLVolumeTotalCapacityKey", "kCFURLVolumeAvailableCapacityKey"):
+        for key in ("kCFURLVolumeTotalCapacityKey", "kCFURLVolumeAvailableCapacityForImportantUsageKey"):
             number = ctypes.c_void_p()
             if not cf.CFURLCopyResourcePropertyForKey(url, ctypes.c_void_p.in_dll(cf, key), ctypes.byref(number),
                                                       None) or not number:

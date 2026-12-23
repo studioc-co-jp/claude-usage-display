@@ -162,9 +162,9 @@ class ParseTest(unittest.TestCase):
         total, free = lm.volume("/")
         self.assertGreater(total, free)
         self.assertGreater(free, 0)
-        # macOS が消せると申告する分（purgeable）を空きに足さない（docs/handover.md §4-39）
+        # 自動で空く分（purgeable）は「使用中」に数えない = 実際の空きより少なくならない（docs/handover.md §4-39）
         stat = os.statvfs("/")
-        self.assertAlmostEqual(free / 1e9, stat.f_bavail * stat.f_frsize / 1e9, delta=2)
+        self.assertGreater(free / 1e9, stat.f_bavail * stat.f_frsize / 1e9 - 2)
         self.assertIsNone(lm.volume("/Volumes/claude-usage-display-no-such-volume"))
 
 
