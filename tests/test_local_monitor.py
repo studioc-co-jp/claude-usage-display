@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import unittest
@@ -161,6 +162,9 @@ class ParseTest(unittest.TestCase):
         total, free = lm.volume("/")
         self.assertGreater(total, free)
         self.assertGreater(free, 0)
+        # macOS が消せると申告する分（purgeable）を空きに足さない（docs/handover.md §4-39）
+        stat = os.statvfs("/")
+        self.assertAlmostEqual(free / 1e9, stat.f_bavail * stat.f_frsize / 1e9, delta=2)
         self.assertIsNone(lm.volume("/Volumes/claude-usage-display-no-such-volume"))
 
 
