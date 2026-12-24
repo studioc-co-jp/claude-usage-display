@@ -26,9 +26,11 @@
 - 最後のバックアップの時刻は、Time Machine の設定ファイル（``SnapshotDates``）から読む。launchd から起動すると
   フルディスクアクセスが無いため読めないので、そのときはバックアップ先のディスクのスナップショットの名前
   （``diskutil apfs listSnapshots`` の ``com.apple.TimeMachine.2026-10-16-062646.backup``。この Mac の時刻）から読む。
-  バックアップ先は ``tmutil destinationinfo`` の Mount Point。どちらも launchd から読めることを 2026-10-16 に確かめた
+  バックアップ先は ``tmutil destinationinfo -X`` の MountPoint。どちらも launchd から読めることを 2026-10-16 に確かめた
   （``tmutil latestbackup`` はフルディスクアクセスが要る）。成功したバックアップだけがバックアップ先に残る。
   読み直すのは 5 分ごとと、バックアップが終わったときだけ（コマンドを 3 つ起動するため）
+- バックアップ先が 2 台あるとき、片方だけが外れるかロックされても、もう片方の時刻が出続けて気付けなかった。
+  直接つなぐバックアップ先が 1 台でも使えなければ、名前つきで見出しに出す（2026-12-24 ユーザーが決定）
 """
 
 from __future__ import annotations
@@ -84,7 +86,7 @@ class Sample:
     backup_running: bool = False
     backup_percent: float | None = None  # 0〜1
     swap_busy_seconds: float = 0  # 段階 2 以上で、スワップの読み書きが SWAP_ACTIVE 以上の状態が続いている秒数
-    backup_locked: bool = False   # 最後のバックアップの時刻を読めず、バックアップ先がロックされているか
+    backup_missing: tuple[tuple[str, bool], ...] = ()  # つながっていないバックアップ先の（名前, ロックされているか）
 
 
 @dataclass(frozen=True)
@@ -142,7 +144,7 @@ def build(sample: Sample, now: datetime) -> LocalReading:
                disk_metric(SPECS[2], sample.disk, "読めません"),
                disk_metric(SPECS[3], sample.ssd, "未接続"))
     note, backup_warning = backup_line(sample.last_backup, sample.backup_running, sample.backup_percent, now,
-                                       sample.backup_locked)
+                                       any(locked for _, locked in sample.backup_missing))
     warnings = []
     if sample.pressure >= 4:
         warnings.append(f"メモリ危険　スワップ {sample.swap / GIB:.1f} GB")
@@ -154,6 +156,9 @@ def build(sample: Sample, now: datetime) -> LocalReading:
         warnings.append(f"内蔵 SSD の SMART: {sample.smart}")
     if backup_warning:
         warnings.append(backup_warning)
+    if sample.last_backup is not None or sample.backup_running:  # 時刻も読めないときは、上の注意にまとめる
+        warnings += [f"{name} が{'ロックされています' if locked else 'つながっていません'}"
+                     for name, locked in sample.backup_missing]
     return LocalReading(ServerStatus(metrics, None, now), note, tuple(warnings), sample.pressure, sample.swap)
 
 
@@ -328,9 +333,16 @@ def volume(path: str) -> tuple[int, int] | None:
         cf.CFRelease(url)
 
 
-def parse_destination_mounts(text: str) -> list[str]:
-    """``tmutil destinationinfo`` の「Mount Point   : /Volumes/backup」（つながっているバックアップ先だけに出る）。"""
-    return [m.group(1).strip() for m in re.finditer(r"^Mount Point\s*:\s*(.+)$", text, re.MULTILINE)]
+def parse_destinations(data: bytes) -> list[tuple[str, str | None]]:
+    """``tmutil destinationinfo -X`` の、直接つなぐバックアップ先の（名前, マウント先）。つながっていなければ None。
+
+    ネットワークのバックアップ先は、使うときだけマウントされるので数えない。
+    """
+    try:
+        found = plistlib.loads(data).get("Destinations", [])
+    except (plistlib.InvalidFileException, ValueError):
+        return []
+    return [(d.get("Name", "バックアップ先"), d.get("MountPoint")) for d in found if d.get("Kind") == "Local"]
 
 
 def parse_backup_snapshots(text: str) -> datetime | None:
@@ -341,7 +353,8 @@ def parse_backup_snapshots(text: str) -> datetime | None:
     return datetime.strptime(max(stamps), "%Y-%m-%d-%H%M%S").astimezone(timezone.utc)
 
 
-def last_backup() -> datetime | None:
+def last_backup(mounts: list[str]) -> datetime | None:
+    """最後のバックアップの時刻。``mounts`` は、つながっているバックアップ先。"""
     try:
         with open(TM_PLIST, "rb") as f:
             data = plistlib.load(f)
@@ -351,20 +364,21 @@ def last_backup() -> datetime | None:
     except (OSError, plistlib.InvalidFileException):
         pass  # launchd から起動すると、フルディスクアクセスが無いので読めない
     found = []
-    for mount in parse_destination_mounts(_run(["/usr/bin/tmutil", "destinationinfo"]) or ""):
+    for mount in mounts:
         stamp = parse_backup_snapshots(_run(["/usr/sbin/diskutil", "apfs", "listSnapshots", mount], timeout=30) or "")
         if stamp:
             found.append(stamp)
     return max(found) if found else None
 
 
-def parse_backup_locked(data: bytes) -> bool:
-    """``diskutil apfs list -plist`` に、ロックされたバックアップ用のボリューム（Roles が Backup）があるか。"""
+def parse_locked_volumes(data: bytes) -> set[str]:
+    """``diskutil apfs list -plist`` の、ロックされたバックアップ用のボリューム（Roles が Backup）の名前。"""
     try:
         containers = plistlib.loads(data).get("Containers", [])
     except (plistlib.InvalidFileException, ValueError):
-        return False
-    return any(v.get("Locked") and "Backup" in v.get("Roles", []) for c in containers for v in c.get("Volumes", []))
+        return set()
+    return {v.get("Name", "") for c in containers for v in c.get("Volumes", [])
+            if v.get("Locked") and "Backup" in v.get("Roles", [])}
 
 
 def backup_progress() -> tuple[bool, float | None]:
@@ -405,7 +419,7 @@ class LocalReader:
         self.previous_swap: tuple[float, int] | None = None
         self.swap_busy_since: float | None = None
         self.last_backup: datetime | None = None
-        self.backup_locked = False
+        self.backup_missing: tuple[tuple[str, bool], ...] = ()
         self.backup_read_at = float("-inf")
         self.backup_running = False
         self.memory_total = sysctl("hw.memsize", ctypes.c_uint64).value
@@ -438,18 +452,22 @@ class LocalReader:
         return self.smart
 
     def _backup(self, running: bool) -> None:
-        """最後のバックアップの時刻を、5 分ごとと、バックアップが終わったときに読み直す。
+        """バックアップ先がつながっているかと最後のバックアップの時刻を、5 分ごとと、バックアップが終わったときに読み直す。
 
-        読めないときは、つなぎ直したりロックを解除したりした後すぐに戻るよう、毎回読む。
+        読めないバックアップ先があるときは、つなぎ直したりロックを解除したりした後すぐに戻るよう、毎回読む。
         """
         finished, self.backup_running = self.backup_running and not running, running
         due = time.monotonic() - self.backup_read_at >= BACKUP_INTERVAL
-        if running or not (finished or due or self.last_backup is None):  # バックアップ中は、時刻を画面に出さない
+        if not (finished or due or self.last_backup is None or self.backup_missing):
             return
-        self.last_backup = last_backup()
         self.backup_read_at = time.monotonic()
-        self.backup_locked = self.last_backup is None and parse_backup_locked(
-            (_run(["/usr/sbin/diskutil", "apfs", "list", "-plist"], timeout=30) or "").encode())
+        destinations = parse_destinations((_run(["/usr/bin/tmutil", "destinationinfo", "-X"]) or "").encode())
+        missing = [name for name, mount in destinations if mount is None]
+        locked = parse_locked_volumes((_run(["/usr/sbin/diskutil", "apfs", "list", "-plist"], timeout=30) or "").encode()
+                                      ) if missing else set()
+        self.backup_missing = tuple((name, name in locked) for name in missing)
+        if not running:  # バックアップ中は、時刻を画面に出さない
+            self.last_backup = last_backup([mount for _, mount in destinations if mount])
 
     def _thermal(self) -> int | None:
         state = ctypes.c_uint64()
@@ -482,7 +500,7 @@ class LocalReader:
                       disk=volume("/"), ssd=volume(self.ssd_path), thermal=self._thermal(), smart=self._smart(),
                       last_backup=self.last_backup, backup_running=running, backup_percent=percent,
                       swap_busy_seconds=0 if self.swap_busy_since is None else now - self.swap_busy_since,
-                      backup_locked=self.backup_locked)
+                      backup_missing=self.backup_missing)
 
     def fetch(self, now: datetime | None = None) -> LocalReading:
         sample = self.sample()

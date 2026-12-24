@@ -37,8 +37,13 @@ class TextTest(unittest.TestCase):
                  (stale, True, None, ("バックアップ中", None)),
                  (None, False, None, (None, "バックアップの時刻を読めません")))
         self.assertEqual(lm.backup_line(None, False, None, NOW, locked=True), (None, "バックアップ先がロックされています"))
-        self.assertEqual(lm.build(sample(last_backup=None, backup_locked=True), NOW).warnings,
+        both = (("backup", True), ("backup2", False))
+        self.assertEqual(lm.build(sample(last_backup=None, backup_missing=both), NOW).warnings,
                          ("バックアップ先がロックされています",))
+        # 片方が使えていても、もう片方が使えなければ名前つきで出す（2026-12-24）
+        self.assertEqual(lm.build(sample(backup_missing=(("backup2", True),)), NOW).warnings, ("backup2 がロックされています",))
+        self.assertEqual(lm.build(sample(backup_missing=(("backup2", False),), backup_running=True), NOW).warnings,
+                         ("backup2 がつながっていません",))
         for last, running, percent, expected in cases:
             with self.subTest(last=last, running=running):
                 self.assertEqual(lm.backup_line(last, running, percent, NOW), expected)
@@ -160,11 +165,12 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(lm.parse_cpu_kinds('  +-o cpu1@1\n  "cluster-type" = <"E">'))  # cpu0 が無い
 
     def test_backup_destination_and_snapshots(self):
-        # 2026-10-16 に launchd から実行した tmutil destinationinfo と diskutil apfs listSnapshots の形
-        info = ("====================================================\nName          : backup\nKind          : Local\n"
-                "Mount Point   : /Volumes/backup\nID            : A5588DE8-A588-4031-AFE9-AAC834E9AE46\n")
-        self.assertEqual(lm.parse_destination_mounts(info), ["/Volumes/backup"])
-        self.assertEqual(lm.parse_destination_mounts("Name : backup\nKind : Local\n"), [])  # 外れているとき
+        info = {"Destinations": [{"Name": "backup", "Kind": "Local", "MountPoint": "/Volumes/backup"},
+                                 {"Name": "backup2", "Kind": "Local"},  # 外れているとき
+                                 {"Name": "nas", "Kind": "Network", "URL": "smb://nas.example.com/tm"}]}
+        self.assertEqual(lm.parse_destinations(plistlib.dumps(info)), [("backup", "/Volumes/backup"), ("backup2", None)])
+        self.assertEqual(lm.parse_destinations(b""), [])  # コマンドが失敗したとき
+        # 2026-10-16 に launchd から実行した diskutil apfs listSnapshots の形
         snapshots = ("|   Name:        com.apple.TimeMachine.2026-10-14-091707.backup\n"
                      "|   Name:        com.apple.TimeMachine.2026-10-15-083315.backup\n"
                      "    Name:        com.apple.TimeMachine.2026-10-16-062646.backup\n")
@@ -172,13 +178,11 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(lm.parse_backup_snapshots("No snapshots for disk5s1\n"))
 
     def test_locked_backup_volume(self):
-        def listing(**volume):
-            return plistlib.dumps({"Containers": [{"Volumes": [{"Name": "Data", "Locked": True, "Roles": ["Data"]}, volume]}]})
-
-        self.assertTrue(lm.parse_backup_locked(listing(Name="backup", Locked=True, Roles=["Backup"])))
-        self.assertFalse(lm.parse_backup_locked(listing(Name="backup", Locked=False, Roles=["Backup"])))
-        self.assertFalse(lm.parse_backup_locked(listing(Name="SSD", Locked=True, Roles=[])))  # バックアップ先ではない
-        self.assertFalse(lm.parse_backup_locked(b""))  # コマンドが失敗したとき
+        volumes = [{"Name": "Data", "Locked": True, "Roles": ["Data"]}, {"Name": "SSD", "Locked": True, "Roles": []},
+                   {"Name": "backup", "Locked": False, "Roles": ["Backup"]},
+                   {"Name": "backup2", "Locked": True, "Roles": ["Backup"]}]
+        self.assertEqual(lm.parse_locked_volumes(plistlib.dumps({"Containers": [{"Volumes": volumes}]})), {"backup2"})
+        self.assertEqual(lm.parse_locked_volumes(b""), set())  # コマンドが失敗したとき
 
     def test_volumes(self):
         total, free = lm.volume("/")
@@ -190,36 +194,57 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(lm.volume("/Volumes/claude-usage-display-no-such-volume"))
 
 
+def destinations(*mounted, missing=()):
+    found = [{"Name": n, "Kind": "Local", "MountPoint": f"/Volumes/{n}"} for n in mounted]
+    return plistlib.dumps({"Destinations": found + [{"Name": n, "Kind": "Local"} for n in missing]}).decode()
+
+
+def volumes(**locked):
+    return plistlib.dumps({"Containers": [{"Volumes": [{"Name": n, "Locked": v, "Roles": ["Backup"]}
+                                                       for n, v in locked.items()]}]}).decode()
+
+
 class BackupReadingTest(unittest.TestCase):
-    """最後のバックアップの時刻は、5 分ごとと、バックアップが終わったときだけ読む（2026-12-24）。"""
+    """バックアップ先と最後の時刻は、5 分ごとと、バックアップが終わったときだけ読む（2026-12-24）。"""
 
     def setUp(self):
         self.reader = lm.LocalReader.__new__(lm.LocalReader)
-        self.reader.last_backup, self.reader.backup_locked = None, False
+        self.reader.last_backup, self.reader.backup_missing = None, ()
         self.reader.backup_read_at, self.reader.backup_running = float("-inf"), False
 
-    def read_at(self, clock, running, last=NOW, listing=None):
+    def read_at(self, clock, running, last=NOW, info=destinations("backup", "backup2"), listing=None):
+        """（時刻を読んだ回数, 起動したコマンドの数）。"""
         with mock.patch.object(lm, "last_backup", return_value=last) as read, \
-                mock.patch.object(lm, "_run", return_value=listing) as run, \
+                mock.patch.object(lm, "_run", side_effect=lambda c, timeout=10: info if "tmutil" in c[0] else listing) as run, \
                 mock.patch.object(lm.time, "monotonic", return_value=clock):
             self.reader._backup(running)
+        if read.called:
+            self.mounts = read.call_args.args[0]
         return read.call_count, run.call_count
 
     def test_interval_and_the_end_of_a_backup(self):
-        steps = ((0.0, False, 1), (60.0, False, 0), (299.0, False, 0), (300.0, False, 1), (360.0, True, 0),
-                 (900.0, True, 0), (960.0, False, 1), (1020.0, False, 0))
-        for clock, running, reads in steps:
+        steps = ((0.0, False, (1, 1)), (60.0, False, (0, 0)), (299.0, False, (0, 0)), (300.0, False, (1, 1)),
+                 (360.0, True, (0, 0)), (900.0, True, (0, 1)), (960.0, False, (1, 1)), (1020.0, False, (0, 0)))
+        for clock, running, expected in steps:
             with self.subTest(clock=clock):
-                self.assertEqual(self.read_at(clock, running), (reads, 0))
+                self.assertEqual(self.read_at(clock, running), expected)
 
-    def test_keeps_trying_while_unreadable_and_tells_a_locked_disk(self):
-        locked = plistlib.dumps({"Containers": [{"Volumes": [{"Locked": True, "Roles": ["Backup"]}]}]}).decode()
-        self.assertEqual(self.read_at(0.0, False, last=None, listing=locked), (1, 1))
-        self.assertTrue(self.reader.backup_locked)
-        self.assertEqual(self.read_at(60.0, False, last=None, listing=None), (1, 1))
-        self.assertFalse(self.reader.backup_locked)
-        self.assertEqual(self.read_at(120.0, False), (1, 0))  # 戻ったら、ロックは調べない
-        self.assertEqual((self.reader.last_backup, self.reader.backup_locked), (NOW, False))
+    def test_one_of_two_destinations_is_missing(self):
+        self.read_at(0.0, False)
+        info = destinations("backup", missing=["backup2"])
+        self.assertEqual(self.read_at(300.0, False, info=info, listing=volumes(backup=False, backup2=True)), (1, 2))
+        self.assertEqual((self.reader.backup_missing, self.mounts), ((("backup2", True),), ["/Volumes/backup"]))
+        self.assertEqual(self.read_at(360.0, True, info=info, listing=volumes(backup=False)), (0, 2))  # 毎回確かめる
+        self.assertEqual(self.reader.backup_missing, (("backup2", False),))
+        self.assertEqual(self.read_at(420.0, False), (1, 1))
+        self.assertEqual(self.reader.backup_missing, ())  # つなぎ直した
+
+    def test_all_destinations_are_missing(self):
+        info = destinations(missing=["backup", "backup2"])
+        self.read_at(0.0, False, last=None, info=info, listing=volumes(backup=True, backup2=True))
+        self.assertEqual(self.reader.backup_missing, (("backup", True), ("backup2", True)))
+        self.assertEqual(self.read_at(60.0, False), (1, 1))
+        self.assertEqual((self.reader.last_backup, self.reader.backup_missing), (NOW, ()))
 
 
 if __name__ == "__main__":
