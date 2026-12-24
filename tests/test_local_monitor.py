@@ -1,8 +1,10 @@
 import os
+import plistlib
 import re
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from claude_usage_display import local_monitor as lm
 
@@ -34,6 +36,9 @@ class TextTest(unittest.TestCase):
                  (stale, True, 0.42, ("バックアップ中 42%", None)),
                  (stale, True, None, ("バックアップ中", None)),
                  (None, False, None, (None, "バックアップの時刻を読めません")))
+        self.assertEqual(lm.backup_line(None, False, None, NOW, locked=True), (None, "バックアップ先がロックされています"))
+        self.assertEqual(lm.build(sample(last_backup=None, backup_locked=True), NOW).warnings,
+                         ("バックアップ先がロックされています",))
         for last, running, percent, expected in cases:
             with self.subTest(last=last, running=running):
                 self.assertEqual(lm.backup_line(last, running, percent, NOW), expected)
@@ -67,31 +72,25 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((ssd.value, ssd.detail), (None, ("未接続",)))
 
     def test_warnings_in_order(self):
-        reading = lm.build(sample(pressure=4, swap=round(4.2 * GIB), thermal=2, smart="Failing", swap_rate=0.0,
+        reading = lm.build(sample(pressure=4, swap=round(4.2 * GIB), thermal=2, smart="Failing",
                                   last_backup=datetime(2026, 10, 12, 23, 33, tzinfo=timezone.utc)), NOW)
         self.assertEqual(reading.warnings, ("メモリ危険　スワップ 4.2 GB", "熱で性能を制限しています",
                                             "内蔵 SSD の SMART: Failing", "バックアップ 10/13（2 日前）"))
         self.assertIsNone(reading.note)
-        self.assertEqual(lm.build(sample(pressure=2, swap=0, swap_rate=lm.SWAP_ACTIVE), NOW).warnings,
+        self.assertEqual(lm.build(sample(pressure=2, swap=0, swap_busy_seconds=lm.SWAP_SUSTAINED), NOW).warnings,
                          ("メモリ逼迫　スワップ 0.0 GB",))
         self.assertEqual(lm.build(sample(thermal=1), NOW).warnings, ())  # Moderate はまだ出さない
         self.assertEqual(lm.build(sample(smart=None, thermal=None), NOW).warnings, ())  # 読めないときは出さない
 
     def test_memory_alert_needs_danger_or_swap_activity(self):
-        """段階 2 は日常的に出るので、スワップの読み書きが続いているときだけ見出しに出す（段階 4 は常に出す）。"""
-        busy = lm.SWAP_ACTIVE
-        cases = (
-            (1, busy * 10, False), (1, None, False),
-            (2, 0.0, False), (2, busy - 1, False), (2, None, False),  # 初回など速さが読めないときも出さない
-            (2, busy, True), (2, busy * 10, True),
-            (4, 0.0, True), (4, None, True),
-        )
-        for pressure, rate, shown in cases:
-            with self.subTest(pressure=pressure, rate=rate):
-                warnings = lm.build(sample(pressure=pressure, swap_rate=rate), NOW).warnings
+        """段階 2 は日常的に出るので、スワップの読み書きが 5 分続いたときだけ見出しに出す（段階 4 はすぐに出す）。"""
+        cases = ((1, 600, False), (2, 0, False), (2, 299, False), (2, 300, True), (2, 600, True), (4, 0, True))
+        for pressure, busy, shown in cases:
+            with self.subTest(pressure=pressure, busy=busy):
+                warnings = lm.build(sample(pressure=pressure, swap_busy_seconds=busy), NOW).warnings
                 self.assertEqual(bool(warnings), shown)
         # 注意が出なくても、リングは段階どおりに黄色にする
-        self.assertEqual(lm.build(sample(pressure=2, swap_rate=0.0), NOW).status.metrics[1].tint, "warning")
+        self.assertEqual(lm.build(sample(pressure=2), NOW).status.metrics[1].tint, "warning")
 
     def test_swap_rate(self):
         self.assertIsNone(lm.swap_rate(None, 10.0, 100, 16384))
@@ -99,6 +98,20 @@ class BuildTest(unittest.TestCase):
         self.assertIsNone(lm.swap_rate((10.0, 100), 20.0, 50, 16384))   # 再起動などでカウンターが戻った
         self.assertEqual(lm.swap_rate((10.0, 100), 20.0, 100, 16384), 0.0)
         self.assertEqual(lm.swap_rate((10.0, 100), 70.0, 164, 16384), 64 * 16384 / 60)
+
+    def test_swap_must_stay_busy_from_one_reading_to_the_next(self):
+        busy = lm.SWAP_ACTIVE
+        since = None
+        history = []
+        # 1 分ごとの取得。4 分続いて途切れ、その後 5 分続く
+        readings = [(2, busy)] * 4 + [(2, busy - 1)] + [(2, busy)] * 2 + [(4, busy)] + [(2, busy * 9)] * 2
+        for minute, (pressure, rate) in enumerate(readings, start=1):
+            since = lm.busy_since(since, (minute - 1) * 60.0, pressure, rate)
+            history.append(0 if since is None else minute * 60 - since)
+        self.assertEqual(history, [60, 120, 180, 240, 0, 60, 120, 180, 240, 300])
+        self.assertIsNone(lm.busy_since(60.0, 120.0, 1, busy))     # 段階 1 に戻った
+        self.assertIsNone(lm.busy_since(60.0, 120.0, 2, None))     # 速さが読めない
+        self.assertIsNone(lm.busy_since(None, None, 2, busy))      # 前回が無い
 
     def test_demo_samples(self):
         self.assertEqual(lm.build(lm.demo_sample("normal", NOW), NOW).warnings, ())
@@ -158,6 +171,15 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(lm.parse_backup_snapshots(snapshots), datetime(2026, 10, 16, 6, 26, 46).astimezone(timezone.utc))
         self.assertIsNone(lm.parse_backup_snapshots("No snapshots for disk5s1\n"))
 
+    def test_locked_backup_volume(self):
+        def listing(**volume):
+            return plistlib.dumps({"Containers": [{"Volumes": [{"Name": "Data", "Locked": True, "Roles": ["Data"]}, volume]}]})
+
+        self.assertTrue(lm.parse_backup_locked(listing(Name="backup", Locked=True, Roles=["Backup"])))
+        self.assertFalse(lm.parse_backup_locked(listing(Name="backup", Locked=False, Roles=["Backup"])))
+        self.assertFalse(lm.parse_backup_locked(listing(Name="SSD", Locked=True, Roles=[])))  # バックアップ先ではない
+        self.assertFalse(lm.parse_backup_locked(b""))  # コマンドが失敗したとき
+
     def test_volumes(self):
         total, free = lm.volume("/")
         self.assertGreater(total, free)
@@ -166,6 +188,38 @@ class ParseTest(unittest.TestCase):
         stat = os.statvfs("/")
         self.assertGreater(free / 1e9, stat.f_bavail * stat.f_frsize / 1e9 - 2)
         self.assertIsNone(lm.volume("/Volumes/claude-usage-display-no-such-volume"))
+
+
+class BackupReadingTest(unittest.TestCase):
+    """最後のバックアップの時刻は、5 分ごとと、バックアップが終わったときだけ読む（2026-12-24）。"""
+
+    def setUp(self):
+        self.reader = lm.LocalReader.__new__(lm.LocalReader)
+        self.reader.last_backup, self.reader.backup_locked = None, False
+        self.reader.backup_read_at, self.reader.backup_running = float("-inf"), False
+
+    def read_at(self, clock, running, last=NOW, listing=None):
+        with mock.patch.object(lm, "last_backup", return_value=last) as read, \
+                mock.patch.object(lm, "_run", return_value=listing) as run, \
+                mock.patch.object(lm.time, "monotonic", return_value=clock):
+            self.reader._backup(running)
+        return read.call_count, run.call_count
+
+    def test_interval_and_the_end_of_a_backup(self):
+        steps = ((0.0, False, 1), (60.0, False, 0), (299.0, False, 0), (300.0, False, 1), (360.0, True, 0),
+                 (900.0, True, 0), (960.0, False, 1), (1020.0, False, 0))
+        for clock, running, reads in steps:
+            with self.subTest(clock=clock):
+                self.assertEqual(self.read_at(clock, running), (reads, 0))
+
+    def test_keeps_trying_while_unreadable_and_tells_a_locked_disk(self):
+        locked = plistlib.dumps({"Containers": [{"Volumes": [{"Locked": True, "Roles": ["Backup"]}]}]}).decode()
+        self.assertEqual(self.read_at(0.0, False, last=None, listing=locked), (1, 1))
+        self.assertTrue(self.reader.backup_locked)
+        self.assertEqual(self.read_at(60.0, False, last=None, listing=None), (1, 1))
+        self.assertFalse(self.reader.backup_locked)
+        self.assertEqual(self.read_at(120.0, False), (1, 0))  # 戻ったら、ロックは調べない
+        self.assertEqual((self.reader.last_backup, self.reader.backup_locked), (NOW, False))
 
 
 if __name__ == "__main__":

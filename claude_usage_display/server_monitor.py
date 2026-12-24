@@ -29,8 +29,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-METRIC_WINDOW = timedelta(minutes=10)   # 少なくともこの範囲の平均を読む（続けて超えた回数を数えるため、必要なら広げる）
-METRIC_STALE = timedelta(minutes=5)     # これより古い値しかなければ「届いていない」（period が長いときは 2 周期）
+METRIC_WINDOW = timedelta(minutes=15)   # 少なくともこの範囲の平均を読む（続けて超えた回数を数えるため、必要なら広げる）
+# これより古い値しかなければ「届いていない」（period が長いときは 3 周期）。CloudWatch に値が載るまでの遅れは、ふだん
+# 2 分ほどだが、サーバーが正常でも 5 分を超えることがあり、5 分だと画面全体が赤になった（11-11〜12-24 に 18 回。どれも
+# 1〜3 分で戻った）。サイトが落ちたときは外形監視の判定で赤になる（2026-12-24 ユーザーが決定。docs/handover.md §4-40）
+METRIC_STALE = timedelta(minutes=10)
 WARNING_MARGIN = 15                     # しきい値のこれだけ手前からオレンジにする
 COUNTER_PERIOD = 300                    # 件数は 5 分ごとの合計で読む（アラームの Period と同じ）
 COUNTER_HOURS = 24                      # 件数を読む範囲（1 時間ごとの棒グラフの本数）
@@ -43,11 +46,15 @@ class ConfigError(Exception):
 
 
 class FetchError(Exception):
-    """取得に失敗した。``message`` は画面に出す短い日本語。"""
+    """取得に失敗した。``message`` は画面に出す短い日本語。``detail`` はログにだけ残す補足（例外の種類の名前だけ。
 
-    def __init__(self, message: str):
+    AWS の例外の文言には、バケット名を含む URL が入るため残さない）。
+    """
+
+    def __init__(self, message: str, detail: str | None = None):
         super().__init__(message)
         self.message = message
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -78,7 +85,7 @@ class MetricSpec:
 
     @property
     def stale_after(self) -> timedelta:
-        return max(METRIC_STALE, timedelta(seconds=2 * self.period))
+        return max(METRIC_STALE, timedelta(seconds=3 * self.period))
 
     @property
     def window(self) -> timedelta:
@@ -449,16 +456,19 @@ def read_credentials(service: str) -> tuple[str, str]:
 
 
 class AwsReader:
-    """CloudWatch と S3 から読む。クライアントは最初に使うときに作り、鍵が変わったら作り直す。"""
+    """CloudWatch と S3 から読む。
+
+    鍵は最初に使うときに Keychain から読み、AWS に断られたら次の取得で読み直す（鍵を入れ替えたときのため）。毎回は
+    読まない（Mac が重いときに読めず、「Keychain に鍵がありません」と出た。2026-12-24。docs/handover.md §4-40）。
+    """
 
     def __init__(self, config: MonitorConfig):
         self.config = config
         self._clients = None
-        self._key_id = None
 
     def _connect(self):
-        key_id, secret = read_credentials(self.config.keychain_service)
-        if self._clients is None or key_id != self._key_id:
+        if self._clients is None:
+            key_id, secret = read_credentials(self.config.keychain_service)
             import boto3
             from botocore.config import Config
 
@@ -466,7 +476,6 @@ class AwsReader:
                                             region_name=self.config.region)
             options = Config(connect_timeout=10, read_timeout=15, retries={"max_attempts": 2})
             self._clients = (session.client("cloudwatch", config=options), session.client("s3", config=options))
-            self._key_id = key_id
         return self._clients
 
     def fetch(self, now: datetime | None = None) -> ServerStatus:
@@ -500,10 +509,11 @@ class AwsReader:
             code = e.response.get("Error", {}).get("Code", "")
             if code in ("AccessDenied", "AccessDeniedException", "InvalidClientTokenId",
                         "SignatureDoesNotMatch", "UnrecognizedClientException"):
-                raise FetchError("AWS の鍵か権限が合いません") from e
+                self._clients = None  # 次の取得で鍵を読み直す
+                raise FetchError("AWS の鍵か権限が合いません", code) from e
             raise FetchError(f"取得に失敗しました（{code or 'AWS'}）") from e
         except (BotoCoreError, OSError) as e:
-            raise FetchError("通信できません") from e
+            raise FetchError("通信できません", type(e).__name__) from e
         except ValueError as e:
             raise FetchError("監視の状態を読めません") from e
         return ServerStatus(tuple(metrics), monitor, now, tuple(counters))

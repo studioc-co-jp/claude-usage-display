@@ -341,7 +341,7 @@ class MonitorScreenTest(unittest.TestCase):
     def test_missing_status_and_fetch_errors_still_render(self):
         self.assertEqual(self.render(None, "通信できません").size, (480, 320))
         self.assertEqual(self.render(status(values=(None, 61, 47, 3)), "通信できません").getpixel((2, 300)), RED)
-        stale = status(age=timedelta(minutes=10))
+        stale = status(age=timedelta(minutes=11))
         self.assertEqual(self.render(stale).getpixel((2, 300)), RED)
 
     def test_portrait(self):
@@ -405,11 +405,11 @@ class LocalScreenTest(unittest.TestCase):
     def test_note_is_shown_with_a_green_dot_and_warnings_replace_it(self):
         header = lambda image: [image.getpixel((px, round(ms.LANDSCAPE.dot_y))) for px in range(116, 364)]
         self.assertTrue(any(near(p, ms.GREEN) for p in header(self.render())))
-        warned = header(self.render(pressure=2, swap_rate=1 << 20))
+        warned = header(self.render(pressure=2, swap_busy_seconds=300))
         self.assertTrue(any(near(p, ORANGE) for p in warned))
         self.assertFalse(any(near(p, ms.GREEN) for p in warned))
         # 段階 2 だけ（スワップの読み書きが無い）なら、見出しは緑のまま。リングの色は別に黄色になる
-        quiet = header(self.render(pressure=2, swap_rate=0.0))
+        quiet = header(self.render(pressure=2, swap_busy_seconds=240))
         self.assertTrue(any(near(p, ms.GREEN) for p in quiet))
 
 

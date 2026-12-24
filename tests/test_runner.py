@@ -167,6 +167,23 @@ class RunnerTest(unittest.TestCase):
             runner._fetch_if_due()
         self.assertEqual(len(logs.records), 1)
 
+    def test_a_dropped_connection_is_retried_once_before_it_is_shown(self):
+        dropped = UsageError("通信できません", detail="ConnectionResetError: x", transient=True)
+        runner = cli.Runner(make_args())
+        clock = iter([0.0, 0.5, 6.0, 1000.0, 1000.5, 1006.0, 1006.5, 2000.0, 2000.5])
+        seen = []
+        with mock.patch.object(cli, "fetch_snapshot", side_effect=[dropped, snapshot(), dropped, dropped, dropped]), \
+                mock.patch.object(cli.time, "monotonic", side_effect=lambda: next(clock)), \
+                self.assertLogs(cli.log, "INFO") as logs:
+            for _ in range(5):
+                runner._fetch_if_due()
+                seen.append((runner.status, runner.next_fetch))
+        self.assertEqual(seen, [(None, 5.5), (None, 126.0),  # 1 度目は出さず、5 秒後に取り直して戻った
+                                (None, 1005.5), ("通信できません", 1126.5), ("通信できません", 2120.5)])  # 続けば出す
+        messages = [r.getMessage() for r in logs.records]
+        self.assertEqual(messages.count("通信できないため 5 秒後に取り直します（ConnectionResetError: x）"), 2)
+        self.assertEqual(messages.count("取得に失敗しました: 通信できません（ConnectionResetError: x）"), 1)
+
     def test_waits_without_fetching_while_device_is_absent(self):
         runner = cli.Runner(make_args())
 
@@ -343,6 +360,54 @@ class MonitorRunnerTest(unittest.TestCase):
         self.assertIn("アラート: CPU 92%（80% 以上が 5 分）", messages)
         self.assertIn("アラートが解消しました", messages)
 
+    def make_runner(self, statuses):
+        from tests.test_server_monitor import config
+
+        runner = cli.MonitorRunner(argparse.Namespace(flip=False, device="3.5", brightness=30, interval=0, portrait=False),
+                                   config(), reader=mock.Mock())
+        runner.reader.fetch.side_effect = statuses
+        return runner
+
+    def test_a_lost_connection_is_orange_not_red(self):
+        # README「この Mac から AWS に届かないとき … 赤にはしません」。11-11〜12-24 は、値が古くなって赤になっていた
+        from claude_usage_display.server_monitor import FetchError
+        from tests.test_server_monitor import status
+
+        first = status()
+        lost = FetchError("通信できません", "EndpointConnectionError")
+        runner = self.make_runner([first, lost, lost])
+        clock = [first.fetched_at]
+        with mock.patch.object(cli, "datetime", mock.Mock(wraps=datetime, now=lambda tz=None: clock[0])), \
+                self.assertLogs(cli.log, "INFO") as logs:
+            self.assertFalse(runner.fetch().red)
+            clock[0] += cli.timedelta(hours=6)
+            runner.fetch()
+            assessment = runner.fetch()
+        self.assertFalse(assessment.red)
+        self.assertEqual(runner.error, "通信できません")  # 見出しにオレンジで出る
+        self.assertEqual([r.getMessage() for r in logs.records if "失敗" in r.getMessage()],
+                         ["取得に失敗しました: 通信できません（EndpointConnectionError）"])
+
+    def test_an_alert_stays_red_while_the_connection_is_lost(self):
+        from claude_usage_display.server_monitor import FetchError
+        from tests.test_server_monitor import status
+
+        runner = self.make_runner([status(values=(92, 61, 47, 3)), FetchError("通信できません")])
+        now = status().fetched_at
+        with mock.patch.object(cli, "datetime", mock.Mock(wraps=datetime, now=lambda tz=None: now)), \
+                self.assertLogs(cli.log, "INFO"):
+            self.assertTrue(runner.fetch().red)
+            self.assertTrue(runner.fetch().red)
+
+    def test_a_display_that_fails_to_initialize_is_closed(self):
+        display = mock.Mock()
+        display.initialize.side_effect = RuntimeError("応答がありません")
+        runner = self.make_runner([])
+        with mock.patch.object(cli, "open_display", return_value=display), self.assertLogs(cli.log, "ERROR"):
+            self.assertFalse(runner._connect())
+        display.close.assert_called_once_with()
+        self.assertIsNone(runner.display)
+
     def test_missing_logo_keeps_running_and_is_logged_once_until_restored(self):
         # 2026-11-15、ロゴの画像が無くても止めずにロゴなしで描き、無くなったときと戻ったときをログに残す
         import tempfile
@@ -393,7 +458,8 @@ class LocalRunnerTest(unittest.TestCase):
         from claude_usage_display import local_monitor as lm
         from tests.test_local_monitor import NOW, sample
 
-        readings = [lm.build(sample(), NOW), lm.build(sample(pressure=2, swap=round(4.2 * 2 ** 30), swap_rate=lm.SWAP_ACTIVE), NOW),
+        readings = [lm.build(sample(), NOW), lm.build(sample(pressure=2, swap=round(4.2 * 2 ** 30),
+                                                         swap_busy_seconds=lm.SWAP_SUSTAINED), NOW),
                     lm.build(sample(), NOW)]
         reader = mock.Mock()
         reader.fetch.side_effect = readings

@@ -20,12 +20,15 @@
   （``SWAP_ACTIVE``。2026-10-25 ユーザーが決めた）。32 GB の Mac で普段の作業をすると段階 2 は毎日出て
   （10-21〜24 に 1 日 3〜15 回）、そのたびに重くなっていたわけではなく、見出しの注意に慣れてしまうため。
   段階 2 だけのときはリングの黄色（macOS のアクティビティモニタの黄色と同じ判定）に任せる。
-  読み書きの速さは ``host_statistics64`` の ``swapins`` と ``swapouts`` の、直前の取得からの差から出す
+  読み書きの速さは ``host_statistics64`` の ``swapins`` と ``swapouts`` の、直前の取得からの差から出す。
+  2026-12-24 からは、その状態が 5 分続いたときだけ出す（``SWAP_SUSTAINED``）。11-11〜12-23 は 1 日平均 23 回出て、
+  約 6 割は 1 分以内に消えていた（ユーザーが決定。``docs/handover.md`` §4-40）
 - 最後のバックアップの時刻は、Time Machine の設定ファイル（``SnapshotDates``）から読む。launchd から起動すると
   フルディスクアクセスが無いため読めないので、そのときはバックアップ先のディスクのスナップショットの名前
   （``diskutil apfs listSnapshots`` の ``com.apple.TimeMachine.2026-10-16-062646.backup``。この Mac の時刻）から読む。
   バックアップ先は ``tmutil destinationinfo`` の Mount Point。どちらも launchd から読めることを 2026-10-16 に確かめた
-  （``tmutil latestbackup`` はフルディスクアクセスが要る）。成功したバックアップだけがバックアップ先に残る
+  （``tmutil latestbackup`` はフルディスクアクセスが要る）。成功したバックアップだけがバックアップ先に残る。
+  読み直すのは 5 分ごとと、バックアップが終わったときだけ（コマンドを 3 つ起動するため）
 """
 
 from __future__ import annotations
@@ -58,6 +61,8 @@ GIB = 2 ** 30
 # 段階 2 の注意を出すスワップの読み書きの速さ（バイト/秒。直前の取得からの平均）。この Mac の起動後 7 日間の
 # 平均は約 44 KB/秒（2026-10-25 の vm_stat）で、その約 20 倍。段階 2 でも読み書きが 0 のときは重くならなかった
 SWAP_ACTIVE = 2 ** 20
+SWAP_SUSTAINED = 300  # 段階 2 の注意は、その読み書きがこの秒数続いたら出す（サーバーの CPU の警報の「5 分」と同じ）
+BACKUP_INTERVAL = 300  # 最後のバックアップの時刻を読み直す間隔（秒）
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,8 @@ class Sample:
     last_backup: datetime | None
     backup_running: bool = False
     backup_percent: float | None = None  # 0〜1
-    swap_rate: float | None = None  # スワップの読み書きの速さ（バイト/秒）。初回など読めないときは None
+    swap_busy_seconds: float = 0  # 段階 2 以上で、スワップの読み書きが SWAP_ACTIVE 以上の状態が続いている秒数
+    backup_locked: bool = False   # 最後のバックアップの時刻を読めず、バックアップ先がロックされているか
 
 
 @dataclass(frozen=True)
@@ -98,13 +104,13 @@ def capacity_text(total: int, free: int) -> str:
     return f"{used / 10 ** 9:.0f}/{total / 10 ** 9:.0f} GB"
 
 
-def backup_line(last: datetime | None, running: bool, percent: float | None,
-                now: datetime) -> tuple[str | None, str | None]:
+def backup_line(last: datetime | None, running: bool, percent: float | None, now: datetime,
+                locked: bool = False) -> tuple[str | None, str | None]:
     """（普段の文言, 異常の文言）。どちらか一方だけを返す。"""
     if running:
         return (f"バックアップ中 {percent * 100:.0f}%" if percent is not None else "バックアップ中"), None
     if last is None:
-        return None, "バックアップの時刻を読めません"
+        return None, "バックアップ先がロックされています" if locked else "バックアップの時刻を読めません"
     local = last.astimezone(JST)
     if now - last > BACKUP_STALE:
         days = (now.astimezone(JST).date() - local.date()).days
@@ -135,11 +141,12 @@ def build(sample: Sample, now: datetime) -> LocalReading:
                            PRESSURE_TINT.get(sample.pressure, "critical" if sample.pressure > 4 else "normal")),
                disk_metric(SPECS[2], sample.disk, "読めません"),
                disk_metric(SPECS[3], sample.ssd, "未接続"))
-    note, backup_warning = backup_line(sample.last_backup, sample.backup_running, sample.backup_percent, now)
+    note, backup_warning = backup_line(sample.last_backup, sample.backup_running, sample.backup_percent, now,
+                                       sample.backup_locked)
     warnings = []
     if sample.pressure >= 4:
         warnings.append(f"メモリ危険　スワップ {sample.swap / GIB:.1f} GB")
-    elif sample.pressure >= 2 and sample.swap_rate is not None and sample.swap_rate >= SWAP_ACTIVE:
+    elif sample.pressure >= 2 and sample.swap_busy_seconds >= SWAP_SUSTAINED:
         warnings.append(f"メモリ逼迫　スワップ {sample.swap / GIB:.1f} GB")
     if sample.thermal is not None and sample.thermal >= THERMAL_WARNING:
         warnings.append("熱で性能を制限しています")
@@ -159,7 +166,7 @@ def demo_sample(case: str, now: datetime) -> Sample:
     return Sample(cpu=33, performance=22, efficiency=40, memory=78 if warning else 44, memory_total=32 * GIB,
                   pressure=2 if warning else 1, swap=round(4.2 * GIB) if warning else 0,
                   disk=(494_384_795_648, 167_220_789_603), ssd=(4_000_109_887_488, 2_392_104_269_419), thermal=0,
-                  smart="Verified", last_backup=backup, swap_rate=5 * 2 ** 20 if warning else 0.0)
+                  smart="Verified", last_backup=backup, swap_busy_seconds=SWAP_SUSTAINED if warning else 0)
 
 
 # ---- 取得（ctypes とコマンド）
@@ -277,6 +284,16 @@ def swap_rate(before: tuple[float, int] | None, now: float, pages: int, page_siz
     return (pages - before[1]) * page_size / (now - before[0])
 
 
+def busy_since(since: float | None, previous: float | None, pressure: int, rate: float | None) -> float | None:
+    """段階 2 以上で、スワップの読み書きが ``SWAP_ACTIVE`` 以上の状態が始まった時刻。その状態でなければ None。
+
+    速さは前回の取得（``previous``）からの平均なので、始まりは最初に当てはまった取得の、前回の取得の時刻とする。
+    """
+    if pressure < 2 or rate is None or rate < SWAP_ACTIVE:
+        return None
+    return previous if since is None else since
+
+
 def volume(path: str) -> tuple[int, int] | None:
     """（全体, purge で空く見込みの分を含む空き）。つながっていなければ None。"""
     if path != "/" and not os.path.ismount(path):  # 外したあとに残った空のフォルダを、内蔵の値で読まないように
@@ -341,6 +358,15 @@ def last_backup() -> datetime | None:
     return max(found) if found else None
 
 
+def parse_backup_locked(data: bytes) -> bool:
+    """``diskutil apfs list -plist`` に、ロックされたバックアップ用のボリューム（Roles が Backup）があるか。"""
+    try:
+        containers = plistlib.loads(data).get("Containers", [])
+    except (plistlib.InvalidFileException, ValueError):
+        return False
+    return any(v.get("Locked") and "Backup" in v.get("Roles", []) for c in containers for v in c.get("Volumes", []))
+
+
 def backup_progress() -> tuple[bool, float | None]:
     text = _run(["tmutil", "status", "-X"])
     if not text:
@@ -377,6 +403,11 @@ class LocalReader:
             log.warning("CPU の種類（高性能・高効率）を読めません。CPU は全体の使用率だけを出します")
         self.previous: list | None = None
         self.previous_swap: tuple[float, int] | None = None
+        self.swap_busy_since: float | None = None
+        self.last_backup: datetime | None = None
+        self.backup_locked = False
+        self.backup_read_at = float("-inf")
+        self.backup_running = False
         self.memory_total = sysctl("hw.memsize", ctypes.c_uint64).value
         name = ctypes.c_char_p.in_dll(_libc, "kOSThermalNotificationPressureLevelName").value
         token = ctypes.c_int()
@@ -406,6 +437,20 @@ class LocalReader:
             self.smart_read_at = time.monotonic()
         return self.smart
 
+    def _backup(self, running: bool) -> None:
+        """最後のバックアップの時刻を、5 分ごとと、バックアップが終わったときに読み直す。
+
+        読めないときは、つなぎ直したりロックを解除したりした後すぐに戻るよう、毎回読む。
+        """
+        finished, self.backup_running = self.backup_running and not running, running
+        due = time.monotonic() - self.backup_read_at >= BACKUP_INTERVAL
+        if running or not (finished or due or self.last_backup is None):  # バックアップ中は、時刻を画面に出さない
+            return
+        self.last_backup = last_backup()
+        self.backup_read_at = time.monotonic()
+        self.backup_locked = self.last_backup is None and parse_backup_locked(
+            (_run(["/usr/sbin/diskutil", "apfs", "list", "-plist"], timeout=30) or "").encode())
+
     def _thermal(self) -> int | None:
         state = ctypes.c_uint64()
         if self.thermal_token is None or _libc.notify_get_state(self.thermal_token, ctypes.byref(state)) != 0:
@@ -425,14 +470,19 @@ class LocalReader:
             raise OSError("sysctl vm.swapusage を読めません")
         now, pages = time.monotonic(), swap_pages(self.host)
         rate = swap_rate(self.previous_swap, now, pages, swap.pagesize)
+        pressure = sysctl("kern.memorystatus_vm_pressure_level").value
+        self.swap_busy_since = busy_since(self.swap_busy_since, self.previous_swap[0] if self.previous_swap else None,
+                                          pressure, rate)
         self.previous_swap = (now, pages)
         running, percent = backup_progress()
+        self._backup(running)
         return Sample(cpu=cpu, performance=performance, efficiency=efficiency,
                       memory=100 - sysctl("kern.memorystatus_level").value, memory_total=self.memory_total,
-                      pressure=sysctl("kern.memorystatus_vm_pressure_level").value, swap=swap.used,
+                      pressure=pressure, swap=swap.used,
                       disk=volume("/"), ssd=volume(self.ssd_path), thermal=self._thermal(), smart=self._smart(),
-                      last_backup=last_backup(), backup_running=running, backup_percent=percent,
-                      swap_rate=rate)
+                      last_backup=self.last_backup, backup_running=running, backup_percent=percent,
+                      swap_busy_seconds=0 if self.swap_busy_since is None else now - self.swap_busy_since,
+                      backup_locked=self.backup_locked)
 
     def fetch(self, now: datetime | None = None) -> LocalReading:
         sample = self.sample()

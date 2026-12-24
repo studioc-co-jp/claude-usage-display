@@ -46,6 +46,7 @@ from .usage import Meter, Snapshot, UsageError, fetch_snapshot, meter_labels
 log = logging.getLogger("claude_usage_display")
 
 DEVICE_RETRY_SECONDS = 10
+RETRY_SECONDS = 5  # 利用枠の取得で通信に失敗したとき、1 度だけすぐに取り直すまでの秒数
 DEVICE_IDS ="・".join([f"{TURZX_VID:04x}:{pid:04x}" for pid in TURZX_MODELS] + [f"{VID:04x}:{PID:04x}"])
 
 DEFAULT_THEME = "gauge"
@@ -270,12 +271,57 @@ def _duration(elapsed: timedelta) -> str:
     return f"{minutes} 分 {seconds} 秒" if minutes else f"{seconds} 秒"
 
 
-class _Resident:
-    """2 つの常駐の共通部分: ディスプレイへの操作の失敗の扱いと、席を離れている間の消灯（焼き付き対策）。"""
+def _with_detail(error: UsageError | FetchError) -> str:
+    """ログに残す失敗の説明（画面に出す文言と、あれば補足）。"""
+    return f"{error.message}（{error.detail}）" if error.detail else error.message
 
-    def _setup_presence(self) -> None:
+
+class _Resident:
+    """3 つの常駐の共通部分: ディスプレイの接続と操作の失敗の扱い、席を離れている間の消灯（焼き付き対策）。"""
+
+    def _setup_display(self) -> None:
+        self.display: TuringRevA | TurzxUsb | None = None
+        self.last_frame: bytes | None = None
+        self.waiting_logged = False
+        self.open_error: str | None = None
         self.presence = Presence(getattr(self.args, "away_minutes", 0))
         self.blanked = False
+
+    def _connect(self) -> bool:
+        try:
+            display = open_display(self.args.flip, self.args.device, getattr(self.args, "portrait", False),
+                                   getattr(self.args, "location", None))
+        except DeviceNotFound:
+            if not self.waiting_logged:
+                log.info("ディスプレイの接続を待っています（%s）", device_ids(self.args.device))
+                self.waiting_logged = True
+            return False
+        except Exception as e:  # noqa: BLE001
+            # 権限不足などは 10 秒ごとに繰り返すため、内容が変わったときだけ記録する
+            if repr(e) != self.open_error:
+                log.exception("ディスプレイを開けません")
+                self.open_error = repr(e)
+            return False
+        try:
+            display.initialize(self.args.brightness)
+        except Exception:  # noqa: BLE001
+            log.exception("ディスプレイの初期化に失敗しました")
+            self._close(display)
+            return False
+        log.info("ディスプレイに接続しました")
+        self.display = display
+        self.last_frame = None
+        self.waiting_logged = False
+        self.open_error = None
+        self.blanked = False  # 初期化で明るさが戻っている
+        return True
+
+    @staticmethod
+    def _close(display: TuringRevA | TurzxUsb) -> None:
+        try:
+            display.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _operate(self, action) -> bool:
         """ディスプレイへの操作。失敗したら閉じて、接続を待つ状態に戻す。"""
@@ -287,7 +333,7 @@ class _Resident:
                 log.warning("ディスプレイが外れました。接続を待ちます")
             else:
                 log.exception("送信に失敗しました。接続し直します")
-            Runner._close(self.display)
+            self._close(self.display)
             self.display = None
             return False
 
@@ -324,7 +370,7 @@ class _Resident:
         except Exception as e:  # noqa: BLE001
             if not is_disconnected(e):  # 外れていれば、消す必要も無い
                 log.exception("終わる前に画面を消せませんでした")
-        Runner._close(self.display)
+        self._close(self.display)
         self.display = None
 
     def _wait(self, seconds: float, wake=None) -> None:
@@ -347,16 +393,13 @@ class Runner(_Resident):
     def __init__(self, args):
         self.args = args
         self.stop = threading.Event()
-        self.display: TuringRevA | TurzxUsb | None = None
         self.snapshot: Snapshot | None = None
         self.status: str | None = None
         self.session_missing = False  # 利用枠の API の応答に 5 時間の枠が無いか（ログに残すため）
         self.limits_seen: tuple[str, ...] | None = None  # 前回の応答の limits の枠の種類（変わったときだけ記録する）
         self.next_fetch = 0.0
         self.failed_since: datetime | None = None  # 取得に失敗し始めた時刻（戻ったときに止まっていた長さを記録する）
-        self.last_frame: bytes | None = None
-        self.waiting_logged = False
-        self.open_error: str | None = None
+        self.retried = False  # 通信の失敗の後、すぐの取り直しを済ませたか（取得が戻るまで 1 度だけ）
         self.icons = gauge.load_icons(args.icons) if getattr(args, "icons", None) else {}
         if getattr(args, "icons", None) and not Path(args.icons).is_dir():
             # 2026-11-08 にアイコンのフォルダが消え、3 日後まで気づかなかった（docs/handover.md §4-35・§4-36）
@@ -366,47 +409,12 @@ class Runner(_Resident):
         self.gemini: Snapshot | None = None
         self.gemini_status: str | None = None
         self.next_gemini = 0.0
-        self._setup_presence()
+        self._setup_display()
 
     def request_stop(self, signum, _frame) -> None:
         # 送信中に止めるとパネルの同期が崩れるため、ここでは合図だけ立てる
         log.info("終了の合図を受けました（%s）", signal.Signals(signum).name)
         self.stop.set()
-
-    def _connect(self) -> bool:
-        try:
-            display = open_display(self.args.flip, self.args.device, location=getattr(self.args, "location", None))
-        except DeviceNotFound:
-            if not self.waiting_logged:
-                log.info("ディスプレイの接続を待っています（%s）", device_ids(self.args.device))
-                self.waiting_logged = True
-            return False
-        except Exception as e:  # noqa: BLE001
-            # 権限不足などは 10 秒ごとに繰り返すため、内容が変わったときだけ記録する
-            if repr(e) != self.open_error:
-                log.exception("ディスプレイを開けません")
-                self.open_error = repr(e)
-            return False
-        try:
-            display.initialize(self.args.brightness)
-        except Exception:  # noqa: BLE001
-            log.exception("ディスプレイの初期化に失敗しました")
-            self._close(display)
-            return False
-        log.info("ディスプレイに接続しました")
-        self.display = display
-        self.last_frame = None
-        self.waiting_logged = False
-        self.open_error = None
-        self.blanked = False  # 初期化で明るさが戻っている
-        return True
-
-    @staticmethod
-    def _close(display: TuringRevA | TurzxUsb) -> None:
-        try:
-            display.close()
-        except Exception:  # noqa: BLE001
-            pass
 
     def _fetch_if_due(self) -> None:
         now = time.monotonic()
@@ -419,9 +427,17 @@ class Runner(_Resident):
                          _duration(datetime.now(render.JST) - self.failed_since))
             self.status = None
             self.failed_since = None
+            self.retried = False
             self.next_fetch = now + self.args.interval
             self._watch_session(self.snapshot)
         except UsageError as e:
+            if e.transient and not self.retried:
+                # 1 度の失敗では見出しに出さず、すぐに取り直す。11-11〜12-23 の「通信できません」277 回のうち 227 回は、
+                # 同じころに AWS からの取得（boto3 が中で取り直す）は切れていなかった（docs/handover.md §4-40）
+                self.retried = True
+                log.info("通信できないため %d 秒後に取り直します（%s）", RETRY_SECONDS, e.detail)
+                self.next_fetch = time.monotonic() + RETRY_SECONDS
+                return
             wait = max(self.args.interval, e.retry_after or 0)
             if self.failed_since is None:
                 self.failed_since = datetime.now(render.JST)
@@ -429,7 +445,7 @@ class Runner(_Resident):
                 retry_at = datetime.now(render.JST) + timedelta(seconds=wait)
                 log.warning("取得の間隔を空けるよう求められました（%s。次の取得は %s）", e.detail, f"{retry_at:%H:%M:%S}")
             elif e.message != self.status:
-                log.warning("取得に失敗しました: %s", e.message)
+                log.warning("取得に失敗しました: %s", _with_detail(e))
             self.status = e.message
             # Retry-After は応答の時点から数える。要求の前の now から数えると、応答にかかった分（429 で 1〜3 秒）だけ
             # 早く取りに行き、また 429 になって 2 分止まる（2026-10-21・10-26 に 4 回）
@@ -542,19 +558,16 @@ class MonitorRunner(_Resident):
         self.config = config
         self.reader = reader or AwsReader(config)
         self.stop = threading.Event()
-        self.display: TuringRevA | TurzxUsb | None = None
         self.status: ServerStatus | None = None
         self.error: str | None = None
         self.alerts: tuple[str, ...] = ()
         self.warnings: tuple[str, ...] = ()
         self.acknowledged: tuple[str, ...] = ()
-        self.last_frame: bytes | None = None
-        self.waiting_logged = False
         self.assessment = None
         self.next_fetch = 0.0
         self.logo_missing = False
         self._watch_logo()
-        self._setup_presence()
+        self._setup_display()
 
     def request_stop(self, signum, _frame) -> None:
         log.info("終了の合図を受けました（%s）", signal.Signals(signum).name)
@@ -573,25 +586,7 @@ class MonitorRunner(_Resident):
             log.info("ロゴの画像が戻りました: %s", self.config.logo)
         self.logo_missing = missing
 
-    def _connect(self) -> bool:
-        try:
-            display = open_display(self.args.flip, self.args.device, self.args.portrait,
-                                   getattr(self.args, "location", None))
-            display.initialize(self.args.brightness)
-        except DeviceNotFound:
-            if not self.waiting_logged:
-                log.info("ディスプレイの接続を待っています（%s）", device_ids(self.args.device))
-                self.waiting_logged = True
-            return False
-        except Exception:  # noqa: BLE001
-            log.exception("ディスプレイを開けません")
-            return False
-        log.info("ディスプレイに接続しました")
-        self.display, self.last_frame, self.waiting_logged = display, None, False
-        self.blanked = False  # 初期化で明るさが戻っている
-        return True
-
-    def fetch(self) -> None:
+    def fetch(self) -> Assessment | None:
         try:
             self.status = self.reader.fetch()
             if self.error:
@@ -599,9 +594,13 @@ class MonitorRunner(_Resident):
             self.error = None
         except FetchError as e:
             if e.message != self.error:
-                log.warning("取得に失敗しました: %s", e.message)
+                log.warning("取得に失敗しました: %s", _with_detail(e))
             self.error = e.message
-        assessment = assess(self.status, self.config, datetime.now(timezone.utc)) if self.status else None
+        # 取得に失敗している間は、最後に取れた時点で判定する（この Mac の通信が切れただけで、値が古くなったことを
+        # 「値が届いていません」「監視が止まっています」の赤にしないため。見出しにオレンジで失敗の理由を出す。
+        # 2026-12-24 ユーザーが決定。docs/handover.md §4-40）
+        now = datetime.now(timezone.utc) if self.error is None or self.status is None else self.status.fetched_at
+        assessment = assess(self.status, self.config, now) if self.status else None
         alerts = assessment.alerts if assessment else ()
         warnings = assessment.warnings if assessment else ()
         if alerts != self.alerts:

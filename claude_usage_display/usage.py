@@ -11,6 +11,7 @@ Claude Code が macOS の Keychain に保存したログイン情報（アクセ
 from __future__ import annotations
 
 import email.utils
+import http.client
 import json
 import subprocess
 import urllib.error
@@ -45,15 +46,17 @@ class UsageError(Exception):
 
     ``rate_limited`` は HTTP 429（間隔を空けるよう求められた）。``detail`` はログにだけ残す補足で、
     429 の Retry-After などを入れる。アクセストークンや利用者を識別する値は入れない。
+    ``transient`` は通信の失敗（つながらない・途中で切れた）。すぐに取り直せば通ることが多い。
     """
 
     def __init__(self, message: str, retry_after: int | None = None, *, rate_limited: bool = False,
-                 detail: str | None = None):
+                 detail: str | None = None, transient: bool = False):
         super().__init__(message)
         self.message = message
         self.retry_after = retry_after
         self.rate_limited = rate_limited
         self.detail = detail
+        self.transient = transient
 
 
 def read_access_token() -> str:
@@ -102,6 +105,14 @@ def describe_rate_limit(raw: str | None, seconds: int | None, headers) -> str:
     return "。".join(parts)
 
 
+def describe_connection_error(error: BaseException) -> str:
+    """通信の失敗のときにログへ残す理由（例外の種類と文言。要求の見出しは含まれない）。"""
+    reason = getattr(error, "reason", None)
+    if isinstance(reason, BaseException):  # URLError は、元の例外を reason に持つ
+        error = reason
+    return f"{type(error).__name__}: {error}"
+
+
 def fetch_raw(token: str, timeout: float = 15) -> dict:
     req = urllib.request.Request(
         USAGE_URL,
@@ -124,8 +135,9 @@ def fetch_raw(token: str, timeout: float = 15) -> dict:
             raise UsageError("取得の間隔を空けています", seconds, rate_limited=True,
                              detail=describe_rate_limit(raw, seconds, e.headers)) from e
         raise UsageError(f"取得に失敗しました（HTTP {e.code}）") from e
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise UsageError("通信できません") from e
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+        # HTTPException は、応答が途中で切れたとき（IncompleteRead）など。OSError ではないので別に書く
+        raise UsageError("通信できません", detail=describe_connection_error(e), transient=True) from e
     except ValueError as e:
         raise UsageError("応答を読めません") from e
     if not isinstance(body, dict):

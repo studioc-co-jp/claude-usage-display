@@ -1,4 +1,6 @@
 import json
+import socket
+import threading
 import unittest
 from unittest import mock
 from datetime import datetime, timezone
@@ -122,6 +124,35 @@ class RateLimitTest(unittest.TestCase):
         error = self.raise_429({})
         self.assertIsNone(error.retry_after)
         self.assertEqual(error.detail, "HTTP 429。Retry-After: なし")
+
+
+class ConnectionTest(unittest.TestCase):
+    def test_a_response_cut_off_midway_is_a_connection_error(self):
+        # IncompleteRead は OSError ではないので、2026-12-24 までは捕まえられず、常駐が落ちた
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def serve():
+            connection, _ = server.accept()
+            connection.recv(4096)
+            connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"limits":')
+            connection.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        with mock.patch.object(usage, "USAGE_URL", f"http://127.0.0.1:{server.getsockname()[1]}/"), \
+                self.assertRaises(usage.UsageError) as raised:
+            usage.fetch_raw("SECRET-TOKEN", timeout=5)
+        self.assertEqual((raised.exception.message, raised.exception.transient), ("通信できません", True))
+        self.assertIn("IncompleteRead", raised.exception.detail)
+        self.assertNotIn("SECRET-TOKEN", raised.exception.detail)
+
+    def test_the_reason_is_taken_out_of_urlerror(self):
+        error = usage.urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer"))
+        with mock.patch.object(usage.urllib.request, "urlopen", side_effect=error), \
+                self.assertRaises(usage.UsageError) as raised:
+            usage.fetch_raw("x")
+        self.assertTrue(raised.exception.detail.startswith("ConnectionResetError: "))
+        self.assertTrue(raised.exception.transient)
 
 
 if __name__ == "__main__":

@@ -173,7 +173,15 @@ class AssessTest(unittest.TestCase):
         result = sm.assess(status(values=(92, None, 47, 3)), config(), NOW)
         self.assertEqual(result.alerts, ("メモリの値が届いていません", "CPU 92%（80% 以上が 5 分）"))
         self.assertEqual(result.alerting_metrics, {"CPU", "メモリ"})
-        self.assertTrue(sm.assess(status(age=timedelta(minutes=6)), config(), NOW).red)
+
+    def test_values_may_be_ten_minutes_late(self):
+        # CloudWatch に載るまでの遅れで赤にしない（2026-12-24。それまでは 5 分）。スワップは 5 分ごとなので 3 周期
+        self.assertFalse(sm.assess(status(age=timedelta(minutes=10)), config(), NOW).red)
+        self.assertEqual(sm.assess(status(age=timedelta(minutes=11)), config(), NOW).alerts,
+                         ("CPUの値が届いていません", "メモリの値が届いていません", "ディスクの値が届いていません"))
+        self.assertEqual(len(sm.assess(status(age=timedelta(minutes=16)), config(), NOW).alerts), 4)
+        for spec in config().metrics:  # 待つ長さより、読む範囲のほうが広い
+            self.assertGreater(spec.window, spec.stale_after)
 
     def test_a_short_spike_does_not_turn_the_screen_red(self):
         # CPU 92% が 4 分続いただけ（アラームは 5 分）。画面は赤にしないが、リングはしきい値以上の色
@@ -190,9 +198,9 @@ class AssessTest(unittest.TestCase):
                       sm.assess(status(values=(23, 61, 47, 95), streaks=(0, 0, 0, 3)), config(), NOW).alerts)
 
     def test_a_long_period_is_not_stale_after_five_minutes(self):
-        # スワップは 5 分ごとの平均なので、いちばん新しい点が 6 分前でも届いている
+        # スワップは 5 分ごとの平均なので、いちばん新しい点が 14 分前でも届いている
         cfg = config()
-        metrics = tuple(sm.MetricValue(spec, 3.0, NOW - (timedelta(minutes=6) if spec.period == 300 else timedelta(minutes=1)), 0)
+        metrics = tuple(sm.MetricValue(spec, 3.0, NOW - (timedelta(minutes=14) if spec.period == 300 else timedelta(minutes=1)), 0)
                         for spec in cfg.metrics)
         self.assertFalse(sm.assess(sm.ServerStatus(metrics, None, NOW), cfg, NOW).red)
 
@@ -320,12 +328,35 @@ class ReaderTest(unittest.TestCase):
                          ("cpu_usage_active", [{"Name": "cpu", "Value": "cpu-total"}], 60))
         # スワップは 5 分ごとの平均を、3 回続いたかが分かる範囲（5 分×5）で読む
         self.assertEqual((calls[3]["Period"], calls[3]["EndTime"] - calls[3]["StartTime"]), (300, timedelta(minutes=25)))
-        self.assertEqual(calls[0]["EndTime"] - calls[0]["StartTime"], timedelta(minutes=10))
+        self.assertEqual(calls[0]["EndTime"] - calls[0]["StartTime"], timedelta(minutes=15))
         # 件数は、5 分ごとの合計を直近 24 時間分読む（4 つのメトリクスの後）
         self.assertEqual([(c["MetricName"], c["Period"], c["Statistics"], c["EndTime"] - c["StartTime"]) for c in calls[4:]],
                          [("Http5xx", 300, ["Sum"], timedelta(hours=24)), ("PhpFatalError", 300, ["Sum"], timedelta(hours=24))])
         self.assertEqual([c.latest for c in result.counters], [11.0, 11.0])
         self.assertEqual(result.counters[0].alerting, True)  # 5 分間に 11 件（5 件以上）
+
+    def test_key_is_read_once_and_again_after_aws_refuses_it(self):
+        # 毎分読むと、Mac が重いときに読めず「Keychain に鍵がありません」と出た（2026-12-24）
+        from botocore.exceptions import ClientError
+
+        refused = ClientError({"Error": {"Code": "InvalidClientTokenId", "Message": "no"}}, "GetMetricStatistics")
+        cloudwatch, s3 = mock.Mock(), mock.Mock()
+        cloudwatch.get_metric_statistics.return_value = {"Datapoints": []}
+        s3.get_object.return_value = {"Body": mock.Mock(read=lambda: b"{}"), "LastModified": NOW}
+        session = mock.Mock()
+        session.client.side_effect = lambda name, config: {"cloudwatch": cloudwatch, "s3": s3}[name]
+        reader = sm.AwsReader(config(state_bucket="bucket", state_key="state/status.json"))
+        with mock.patch.object(sm, "read_credentials", return_value=("AKIAEXAMPLE", "secret")) as read, \
+                mock.patch("boto3.session.Session", return_value=session):
+            reader.fetch(NOW)
+            reader.fetch(NOW)
+            self.assertEqual(read.call_count, 1)
+            cloudwatch.get_metric_statistics.side_effect = refused
+            with self.assertRaises(sm.FetchError):
+                reader.fetch(NOW)
+            cloudwatch.get_metric_statistics.side_effect = None
+            reader.fetch(NOW)
+            self.assertEqual(read.call_count, 2)
 
     def test_errors_are_short_messages(self):
         from botocore.exceptions import ClientError, EndpointConnectionError
@@ -338,6 +369,7 @@ class ReaderTest(unittest.TestCase):
             with self.subTest(message=message), self.assertRaises(sm.FetchError) as raised:
                 self.fetch_with(cloudwatch, mock.Mock())
             self.assertEqual(raised.exception.message, message)
+            self.assertNotIn("https", raised.exception.detail)  # ログに残す補足に、バケット名を含む URL を入れない
 
 
 if __name__ == "__main__":
