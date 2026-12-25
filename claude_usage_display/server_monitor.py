@@ -232,6 +232,7 @@ class Assessment:
     warnings: tuple[str, ...]
     alerting_metrics: frozenset[str]
     acknowledged: tuple[str, ...] = ()
+    alert_at: datetime | None = None  # 先頭のアラートが、いつ読んだ値によるものか（値と監視の状態は別々に読む）
 
     @property
     def red(self) -> bool:
@@ -433,8 +434,9 @@ def assess(status: ServerStatus, config: MonitorConfig, now: datetime) -> Assess
                 counts = "・".join(text for text in (f"ジョブ障害 {jobs} 件" if jobs else "",
                                                      f"監視の障害 {rest} 件" if rest else "") if text)
                 warnings.append(f"{counts}（{first} ほか）")
+    alert_at = (status.monitor_at or status.fetched_at) if stopped or site else status.fetched_at
     return Assessment(tuple(stopped + site + errors + missing + over), tuple(warnings), frozenset(alerting_metrics),
-                      tuple(acknowledged))
+                      tuple(acknowledged), alert_at)
 
 
 def warning_tint(value: float, threshold: float) -> str:
@@ -482,7 +484,9 @@ class AwsReader:
             session = boto3.session.Session(aws_access_key_id=key_id, aws_secret_access_key=secret,
                                             region_name=self.config.region)
             options = Config(connect_timeout=10, read_timeout=15, retries={"max_attempts": 2})
-            self._clients = (session.client("cloudwatch", config=options), session.client("s3", config=options))
+            # 監視の状態は小さなファイル 1 つ。値を読めなかった後にも読むので、通信が切れているときに長く待たない
+            quick = Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2})
+            self._clients = (session.client("cloudwatch", config=options), session.client("s3", config=quick))
         return self._clients
 
     def _request(self, action, unreadable: str):
@@ -540,10 +544,15 @@ class AwsReader:
         try:
             metrics, counters = self._request(lambda: self._values(cloudwatch, now), "値を読めません")
         except FetchError as e:
-            if last is None or e.message == "通信できません":  # 通信が切れていれば、監視の状態も読めない
+            # 値を読めなくても、サイトの停止は監視の状態から分かる。CloudWatch だけに通信できないことも、起動してから
+            # 値を 1 度も読めていないこともあるので、どの失敗でも監視の状態は読みに行く
+            try:
+                monitor = self._request(lambda: self._state(s3), "監視の状態を読めません")
+            except FetchError:
+                raise e from None  # 両方とも読めない。理由は先に失敗した方を出す
+            if monitor is None:  # 監視の状態を使わない設定
                 raise
-            monitor = self._request(lambda: self._state(s3), "監視の状態を読めません")
-            self._last = replace(last, monitor=monitor, monitor_at=now)
+            self._last = replace(last, monitor=monitor, monitor_at=now) if last else ServerStatus((), monitor, now, (), now)
             raise FetchError(e.message, e.detail, self._last) from e
         try:
             monitor = self._request(lambda: self._state(s3), "監視の状態を読めません")

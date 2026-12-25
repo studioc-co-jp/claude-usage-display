@@ -191,6 +191,23 @@ class ParseTest(unittest.TestCase):
         both = lm.build(sample(last_backup=old, backup_times=(("backup", old), ("backup2", old))), NOW).warnings
         self.assertEqual(len(both), 1)  # 2 台とも古いときは、まとめて 1 つ
 
+    def test_a_destination_never_backed_up_is_counted_from_when_it_was_first_seen(self):
+        # スナップショットが 1 つも無い先は、3 日を過ぎても注意が出なかった（2026-12-25）
+        reader = object.__new__(lm.LocalReader)
+        reader.last_backup, reader.backup_missing, reader.backup_times = None, (), {}
+        reader.backup_read_at, reader.backup_running = float("-inf"), False
+        with mock.patch.object(lm, "parse_destinations", return_value=[("backup", "/a"), ("backup2", "/b")]), \
+                mock.patch.object(lm, "_run", return_value=""), \
+                mock.patch.object(lm, "backup_times", return_value={"backup": NOW}):
+            reader._backup(False)
+            first = reader.backup_times["backup2"]
+            reader.backup_read_at = float("-inf")
+            reader._backup(False)
+        self.assertEqual((reader.last_backup, reader.backup_times), (NOW, {"backup": NOW, "backup2": first}))
+        later = first + timedelta(days=4)
+        reading = lm.build(sample(last_backup=later, backup_times=(("backup", later), ("backup2", first))), later)
+        self.assertEqual(reading.warnings, ("backup2 のバックアップが 4 日ありません",))
+
     def test_times_are_read_for_each_destination(self):
         names = {"/Volumes/backup": "com.apple.TimeMachine.2026-12-25-053007.backup", "/Volumes/backup2": ""}
         with mock.patch.object(lm, "_run", side_effect=lambda c, timeout=10: names[c[-1]]):

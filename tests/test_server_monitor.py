@@ -1,4 +1,6 @@
+import dataclasses
 import io
+import dataclasses
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -368,6 +370,43 @@ class ReaderTest(unittest.TestCase):
             status = raised.exception.status
             self.assertEqual((status.fetched_at, status.monitor_at, len(status.monitor.incidents)), (later, later, 1))
             self.assertTrue(sm.assess(status, config(), status.fetched_at).red)
+
+    def test_an_outage_is_seen_even_when_the_values_never_came(self):
+        # 値を読めない間（CloudWatch だけに通信できない・起動してから 1 度も読めていない）も、サイトの停止は赤にする
+        from botocore.exceptions import ClientError, ReadTimeoutError
+
+        for error in (ReadTimeoutError(endpoint_url="x"), ClientError({"Error": {"Code": "AccessDenied"}}, "x")):
+            cloudwatch, s3 = mock.Mock(), mock.Mock()
+            cloudwatch.get_metric_statistics.side_effect = error
+            s3.get_object.return_value = {
+                "Body": io.BytesIO(b'{"http:top": {"alerting": true, "reason": "HTTP 503"}}'), "LastModified": NOW}
+            reader = sm.AwsReader(config(state_bucket="bucket", state_key="state/status.json"))
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(reader, "_connect", return_value=(cloudwatch, s3)), \
+                    self.assertRaises(sm.FetchError) as raised:
+                reader.fetch(NOW)
+            assessment = sm.assess(raised.exception.status, config(), NOW)
+            self.assertEqual(len(assessment.alerts), 1)  # 「値が届いていません」は足さない
+            self.assertIn("HTTP 503", assessment.alerts[0])
+
+    def test_both_failing_gives_the_first_reason_and_no_status(self):
+        cloudwatch, s3 = mock.Mock(), mock.Mock()
+        cloudwatch.get_metric_statistics.side_effect = OSError("切れた")
+        s3.get_object.side_effect = KeyError("x")
+        reader = sm.AwsReader(config(state_bucket="bucket", state_key="state/status.json"))
+        with mock.patch.object(reader, "_connect", return_value=(cloudwatch, s3)), \
+                self.assertRaises(sm.FetchError) as raised:
+            reader.fetch(NOW)
+        self.assertEqual((raised.exception.message, raised.exception.status), ("通信できません", None))
+
+    def test_the_time_of_an_alert_is_when_its_source_was_read(self):
+        hours = lambda n: NOW - timedelta(hours=n)
+        down = status(incidents=(sm.Incident("http", "top", "HTTP 503", None),))
+        for values, state, expected in ((hours(0), hours(6), hours(6)), (hours(6), hours(0), hours(0))):
+            s = dataclasses.replace(down, fetched_at=values, monitor_at=state)
+            self.assertEqual(sm.assess(s, config(), values).alert_at, expected)
+        over = dataclasses.replace(status(values=(92, 61, 47, 3)), monitor_at=hours(6))
+        self.assertEqual(sm.assess(over, config(), NOW).alert_at, over.fetched_at)
 
     def test_unexpected_state_files_do_not_stop_the_resident(self):
         for document in ([], "x", None, 3):

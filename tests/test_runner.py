@@ -5,6 +5,7 @@ import os
 import signal
 import time
 import unittest
+from dataclasses import replace as cli_replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -417,6 +418,21 @@ class MonitorRunnerTest(unittest.TestCase):
         self.assertEqual(waits, [cli.DEVICE_RETRY_SECONDS] * 4)
         self.assertEqual(display.show.call_count, 5)  # 1 度目の失敗だけは、すぐに接続し直す
         self.assertEqual(len([r for r in logs.records if r.levelname == "ERROR"]), 1)
+        # 失敗し続ける間の接続は、最初の 2 回だけ残す（10 秒ごとに 1 行ずつ増えるため）
+        self.assertEqual(len([r for r in logs.records if "接続しました" in r.getMessage()]), 2)
+        display.show.side_effect = None
+        runner.display = display
+        with self.assertLogs(cli.log, "INFO") as logs:
+            self.assertTrue(runner._operate(lambda: None))
+        self.assertIn("ディスプレイへ送れるようになりました", logs.output[0])
+
+    def test_a_fetch_does_not_start_after_a_stop_signal(self):
+        # 合図は 1 度しか来ない。初期化の送信中に受けた後で取得を始めると、打ち切れなかった（2026-12-25）
+        started = []
+        runner = self.make_runner([])
+        runner.stop.set()
+        runner._interruptibly(lambda: started.append(1))
+        self.assertEqual((started, runner.interruptible), ([], False))
 
     def test_a_stop_signal_interrupts_a_fetch_and_blanks_the_screen(self):
         # 通信が切れていると取得に数十秒かかり、launchd に強制終了されて画面を消せなかった（2026-12-25）
@@ -535,6 +551,23 @@ class LocalRunnerTest(unittest.TestCase):
                           "メモリの逼迫の段階 1、スワップ 0.0 GB"])
         self.assertIn("見出しの注意: メモリ逼迫　スワップ 4.2 GB", messages)
         self.assertIn("見出しの注意: なし", messages)
+
+    def test_warnings_are_logged_again_only_when_more_than_the_amount_changes(self):
+        from claude_usage_display import local_monitor as lm
+        from tests.test_local_monitor import NOW, sample
+
+        texts = ("メモリ逼迫　スワップ 4.2 GB", "メモリ逼迫　スワップ 4.7 GB", "backup のバックアップが 3 日ありません",
+                 "backup のバックアップが 4 日ありません", "backup2 のバックアップが 4 日ありません")
+        reader = mock.Mock()
+        reader.fetch.side_effect = [cli_replace(lm.build(sample(), NOW), warnings=(w,)) for w in texts]
+        args = argparse.Namespace(flip=False, device="3.5", portrait=False, brightness=30, interval=0, title="Mac mini",
+                                  ssd="/Volumes/SSD", location=None)
+        runner = cli.LocalRunner(args, reader=reader)
+        with self.assertLogs(cli.log, "INFO") as logs:
+            for _ in texts:
+                runner.fetch()
+        logged = [r.getMessage().removeprefix("見出しの注意: ") for r in logs.records if "見出しの注意" in r.getMessage()]
+        self.assertEqual(logged, [texts[0], texts[2], texts[4]])
 
     def test_read_errors_keep_the_last_values_and_are_logged_once(self):
         from claude_usage_display import local_monitor as lm

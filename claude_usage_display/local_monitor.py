@@ -481,8 +481,13 @@ class LocalReader:
                                       ) if missing else set()
         self.backup_missing = tuple((name, name in locked) for name in missing)
         if not running:  # バックアップ中は、時刻を画面に出さない
-            self.backup_times = backup_times({name: mount for name, mount in destinations if mount})
-            self.last_backup = max(self.backup_times.values(), default=None) or recorded_backup()
+            mounts = {name: mount for name, mount in destinations if mount}
+            read = backup_times(mounts)
+            self.last_backup = max(read.values(), default=None) or recorded_backup()
+            # 時刻を読めない先は、前に読めた時刻か、つながっているのを初めて見た時刻から数える（1 度もバックアップに
+            # 成功していない先が 3 日続いたときも、気付けるように）
+            now = datetime.now(timezone.utc)
+            self.backup_times = {name: read.get(name) or self.backup_times.get(name) or now for name in mounts}
 
     def _thermal(self) -> int | None:
         state = ctypes.c_uint64()

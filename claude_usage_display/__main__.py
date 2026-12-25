@@ -319,7 +319,8 @@ class _Resident:
                 self.open_error = repr(e)
             self._close(display)
             return False
-        log.info("ディスプレイに接続しました")
+        if self.failures <= 1:  # 接続はできるのに操作が失敗し続けるときは、繰り返し残さない
+            log.info("ディスプレイに接続しました")
         self.display = display
         self.last_frame = None
         self.waiting_logged = False
@@ -342,15 +343,18 @@ class _Resident:
         """
         try:
             action()
+            if self.failures > 1:
+                log.info("ディスプレイへ送れるようになりました")
             self.failures, self.send_error = 0, None
             return True
         except Exception as e:  # noqa: BLE001
             self.failures += 1
-            if is_disconnected(e):  # 抜いただけなので、トレースバックは残さない
-                log.warning("ディスプレイが外れました。接続を待ちます")
-            elif repr(e) != self.send_error:
-                log.exception("送信に失敗しました。接続し直します")
+            if repr(e) != self.send_error:
                 self.send_error = repr(e)
+                if is_disconnected(e):  # 抜いただけなので、トレースバックは残さない
+                    log.warning("ディスプレイが外れました。接続を待ちます")
+                else:
+                    log.exception("送信に失敗しました。接続し直します")
             self._close(self.display)
             self.display = None
             if self.failures > 1:
@@ -373,7 +377,8 @@ class _Resident:
         """取得など、途中で止めてよい処理を実行する。終了の合図を受けたら打ち切る。"""
         try:
             self.interruptible = True
-            action()
+            if not self.stop.is_set():  # 合図は 1 度しか来ない。送信中に受けていたら、取得を始めない
+                action()
         except _Stopping:
             pass
         finally:
@@ -731,7 +736,9 @@ class LocalRunner(MonitorRunner):
             log.info("メモリの逼迫の段階 %d、スワップ %.1f GB", reading.pressure, reading.swap / local_monitor.GIB)
             self.pressure, self.swap_step = reading.pressure, swap_step
         # スワップの量などの数字だけが変わったときは残さない（逼迫が続くと、毎分 1 行ずつ増えた。2026-12-25）
-        if [re.sub(r"[\d.]+", "", w) for w in reading.warnings] != [re.sub(r"[\d.]+", "", w) for w in self.warnings]:
+        # 単位の付いた数字だけを除く。ディスクの名前（backup と backup2）は区別する
+        kinds = [[re.sub(r"[\d.]+(?= (?:GB|日))", "", w) for w in warnings] for warnings in (reading.warnings, self.warnings)]
+        if kinds[0] != kinds[1]:
             log.info("見出しの注意: %s", " / ".join(reading.warnings) or "なし")
         self.warnings = reading.warnings
         return Assessment((), reading.warnings, frozenset())

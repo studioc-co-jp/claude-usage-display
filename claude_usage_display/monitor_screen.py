@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -295,20 +296,8 @@ def _big_lines(text: str, width: float, weight: int, k: float = 1.0):
     2 行にするときは、区切りのよい位置（「名前: 理由」・「…　ほか N 件」・「件数（名前 ほか）」）を、この順に探し、
     見つかった位置で収まる最も大きい大きさを使う。区切りが無ければ、1 行のまま収まる最も大きい大きさ（BIG_SMALL →
     BIG_MIN）を使う。それでも収まらなければ、字数で折り返し、2 行目は「…」で切る。
-    ``width`` は画面のピクセル、大きさは 3.5 インチの値を ``k`` 倍して使う。改行を含む文言は、そこで 2 行に分け、
-    収まらない行は「…」で切る。
+    ``width`` は画面のピクセル、大きさは 3.5 インチの値を ``k`` 倍して使う。
     """
-    if "\n" in text:
-        parts = text.split("\n", 1)
-        for size in range(BIG_SMALL, BIG_MIN - 1, -1):
-            small = font(_scaled(size, k), weight)
-            if all(small.getlength(p) <= width for p in parts):
-                break
-        for index, part in enumerate(parts):
-            while small.getlength(part) > width:
-                part = part.removesuffix("…")[:-1] + "…"
-            parts[index] = part
-        return parts, small
     big = font(_scaled(BIG_SIZE, k), weight)
     if big.getlength(text) <= width:
         return [text], big
@@ -356,10 +345,32 @@ def _centered_baselines(lines: list[str], f, top: float, bottom: float, k: float
     return [first + BIG_STEP * i for i in range(len(lines))]
 
 
-def _alert_text(assessment: Assessment, stale: str | None = None) -> str:
-    """赤の帯の文言。取得に失敗している間は、いつの時点の異常かと失敗の理由（``stale``）を添える。"""
+def _alert_text(assessment: Assessment) -> str:
     rest = len(assessment.alerts) - 1
-    return assessment.alerts[0] + (f"　ほか {rest} 件" if rest else "") + (f"\n{stale}" if stale else "")
+    return assessment.alerts[0] + (f"　ほか {rest} 件" if rest else "")
+
+
+def _stale_lines(assessment: Assessment, stale: str, width: float, k: float = 1.0):
+    """取得に失敗している間の赤の帯の 2 行: 異常と、いつの時点の異常か・失敗の理由（``stale``）。
+
+    異常が長いときは、「ほか N 件」を 2 行目へ移し、次に括弧の中（「（期待 200）」など）を省く。それでも収まらない
+    ときだけ、異常の末尾を「…」で切る（「ほか N 件」と時点は切らない）。
+    """
+    alert, rest = assessment.alerts[0], len(assessment.alerts) - 1
+    second = (f"ほか {rest} 件　" if rest else "") + stale
+    short = re.sub(r"（[^）]*）", "", alert).strip() or alert
+    for lines in ([_alert_text(assessment), stale], [alert, second], [short, second]):
+        for size in range(BIG_SMALL, BIG_MIN - 1, -1):
+            small = font(_scaled(size, k), 6)
+            if all(small.getlength(line) <= width for line in lines):
+                return lines, small
+    small = font(_scaled(BIG_MIN, k), 6)
+    lines = [short, second]
+    for index, line in enumerate(lines):
+        while small.getlength(line) > width:
+            line = line.removesuffix("…")[:-1] + "…"
+        lines[index] = line
+    return lines, small
 
 
 def render(status: ServerStatus | None, assessment: Assessment | None, config: MonitorConfig,
@@ -415,11 +426,12 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     # 異常の文言を大きく出す設定（横置きだけ）: 異常のあるときだけ、見出しのロゴ・名前・右上の時刻を出さず、
     # 見出しの行をまるごと帯と文言に使う（2026-11-02 ユーザーの指示。それまでは名前だけを消していた）。
     # 異常が無いときは、ロゴ・名前・時刻を出し、点と短い文言のまま
-    big_text = None
+    big_text = stale = None
     if config.large_alerts and not portrait:
         # 赤の間は時刻を出さないので、取得に失敗していると、古い異常だと分からなかった（2026-12-25）
-        stale = f"{status.fetched_at.astimezone(JST):%H:%M} 時点・{fetch_error}" if red and fetch_error else None
-        big_text = _alert_text(assessment, stale) if red else (
+        if red and fetch_error:
+            stale = f"{(assessment.alert_at or status.fetched_at).astimezone(JST):%H:%M} 時点・{fetch_error}"
+        big_text = _alert_text(assessment) if red else (
             fetch_error or (assessment.warnings[0] if assessment and assessment.warnings else None))
     big = bool(big_text)
     if big:
@@ -431,7 +443,9 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     message = message_font = message_left = None
     warn = False
     big_lines = big_font = None
-    if big:
+    if stale:
+        big_lines, big_font = _stale_lines(assessment, stale, (pill_width - 24) * k, k)
+    elif big:
         big_lines, big_font = _big_lines(big_text, (pill_width - 24) * k, 6 if red else SMALL_WEIGHT, k)
     two_lines = red and layout.tall_pill is not None and len(assessment.alerts) > 1
     if big_lines:

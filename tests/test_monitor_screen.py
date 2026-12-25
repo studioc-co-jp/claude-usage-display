@@ -526,12 +526,24 @@ class HiddenTitleTest(unittest.TestCase):
             layout = ms.layout_for(size, False)
             self.assertNotEqual(ms.render(alert, assessment, cfg, layout=layout).tobytes(),
                                 ms.render(alert, assessment, cfg, "通信できません", layout=layout).tobytes())
-        text = ms._alert_text(assessment, "14:05 時点・通信できません")
-        lines, f = ms._big_lines(text, self.WIDTH, 6)
-        self.assertEqual(lines, ["CPU 92%（80% 以上が 5 分）", "14:05 時点・通信できません"])
-        self.assertTrue(all(f.getlength(line) <= self.WIDTH for line in lines))
-        lines, f = ms._big_lines("あ" * 60 + "\n14:05 時点・通信できません", self.WIDTH, 6)
-        self.assertTrue(lines[0].endswith("…") and f.getlength(lines[0]) <= self.WIDTH)
+
+    def test_lines_of_an_old_alert_keep_the_count_and_the_time(self):
+        # 長い異常では、理由の末尾と「ほか N 件」が消えていた（2026-12-25）
+        width = 416  # 3.5 インチの帯の、文字を置ける幅（5.2 インチはこれより広い）
+        stale = "14:05 時点・通信できません"
+        long_name = "会員向けの申し込みフォーム HTTP 503"
+        for alerts, expected in (
+                (("CPU 92%（80% 以上が 5 分）",), ["CPU 92%（80% 以上が 5 分）", stale]),
+                (("トップ HTTP 503", "CPU 92%"), ["トップ HTTP 503　ほか 1 件", stale]),
+                ((long_name + "（期待 200）", "a", "b"), [long_name, "ほか 2 件　" + stale])):
+            for k in (1.0, 2.25):
+                with self.subTest(alerts=alerts, k=k):
+                    lines, f = ms._stale_lines(sm.Assessment(alerts, (), frozenset()), stale, width * k, k)
+                    self.assertEqual(lines, expected)
+                    self.assertTrue(all(f.getlength(line) <= width * k for line in lines))
+        lines, f = ms._stale_lines(sm.Assessment(("あ" * 60, "b"), (), frozenset()), stale, width)
+        self.assertTrue(lines[0].endswith("…") and f.getlength(lines[0]) <= width)
+        self.assertEqual(lines[1], "ほか 1 件　" + stale)
 
     def test_text_that_cannot_be_split_is_cut_with_an_ellipsis(self):
         lines, f = ms._big_lines("あ" * 60, self.WIDTH, SMALL_WEIGHT)
