@@ -722,8 +722,9 @@ class MonitorRunner(_Resident):
         # 取得に失敗している間は、最後に取れた時点で判定する（この Mac の通信が切れただけで、値が古くなったことを
         # 「値が届いていません」「監視が止まっています」の赤にしないため。見出しにオレンジで失敗の理由を出す。
         # 2026-12-24 ユーザーが決定。docs/handover.md §4-40）
-        now = datetime.now(timezone.utc) if self.error is None or self.status is None else self.status.fetched_at
-        assessment = assess(self.status, self.config, now) if self.status else None
+        today = datetime.now(timezone.utc)
+        now = today if self.error is None or self.status is None else self.status.fetched_at
+        assessment = assess(self.status, self.config, now, today) if self.status else None
         alerts = assessment.alerts if assessment else ()
         warnings = assessment.warnings if assessment else ()
         if alerts != self.alerts:

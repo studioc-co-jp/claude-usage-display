@@ -22,6 +22,7 @@ git に入れない設定ファイル（``monitor.toml``。見本は ``monitor.e
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import tomllib
@@ -39,7 +40,7 @@ METRIC_STALE = timedelta(minutes=10)
 WARNING_MARGIN = 15                     # しきい値のこれだけ手前からオレンジにする
 COUNTER_PERIOD = 300                    # 件数は 5 分ごとの合計で読む（アラームの Period と同じ）
 COUNTER_HOURS = 24                      # 件数を読む範囲（1 時間ごとの棒グラフの本数）
-COUNTER_FRESH = timedelta(minutes=10)   # これより古い 5 分間しかなければ、いまは 0 件とみなす（ログが来ない＝0 件）
+COUNTER_FRESH = timedelta(minutes=10)   # これ以上前に始まった 5 分間しかなければ、いまは 0 件とみなす（ログが来ない＝0 件）
 JST = timezone(timedelta(hours=9))
 
 
@@ -93,7 +94,8 @@ class MetricSpec:
 
     @property
     def window(self) -> timedelta:
-        return max(METRIC_WINDOW, timedelta(seconds=self.period * (self.datapoints + 2)))
+        count = max(self.datapoints + 2, math.ceil(METRIC_WINDOW.total_seconds() / self.period))
+        return timedelta(seconds=self.period * count)  # 割り切れないと、最後の区間が途中の値になる
 
 
 @dataclass(frozen=True)
@@ -189,7 +191,7 @@ def counter_value(spec: CounterSpec, datapoints: list[dict], now: datetime) -> C
             alert_hours[index] |= value >= spec.alert_at
         if latest_at is None or at > latest_at:
             latest, latest_at = value, at
-    if latest_at is None or now - latest_at > COUNTER_FRESH:
+    if latest_at is None or now - latest_at >= COUNTER_FRESH:
         latest = 0.0
     return CounterValue(spec, tuple(hourly), tuple(alert_hours), latest)
 
@@ -392,10 +394,11 @@ def short_reason(reason: str) -> str:
     return re.sub(r"（[^）]*）", "", first).strip()
 
 
-def assess(status: ServerStatus, config: MonitorConfig, now: datetime) -> Assessment:
+def assess(status: ServerStatus, config: MonitorConfig, now: datetime, today: datetime | None = None) -> Assessment:
     """アラートは気付くべき順（監視の停止 → サイト → 件数 → 値が届かない → しきい値）に並べる。画面には先頭を出す。
 
-    確認済みの障害は、赤にも件数にも入れない。
+    確認済みの障害は、赤にも件数にも入れない。``now`` は判定の時点（取得に失敗している間は、最後に取れた時点）、
+    ``today`` は実際のいま（日付を付けるかを決める。省けば ``now``）。
     """
     stopped, site, missing, over, warnings, alerting_metrics, acknowledged = [], [], [], [], [], set(), []
     errors = []  # 件数のメトリクスが、5 分間に alert_at 以上（利用者にエラーが出ている）
@@ -417,7 +420,7 @@ def assess(status: ServerStatus, config: MonitorConfig, now: datetime) -> Assess
             alerting_metrics.add(spec.label)
     if status.monitor is not None:
         if (status.monitor_at or now) - status.monitor.updated_at > config.state_stale:
-            stopped.append(f"監視が止まっています（{clock(status.monitor.updated_at, now)} から）")
+            stopped.append(f"監視が止まっています（{clock(status.monitor.updated_at, today or now)} から）")
         others = []
         for incident in status.monitor.incidents:
             if config.acknowledges(incident):

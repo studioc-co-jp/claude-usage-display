@@ -261,6 +261,10 @@ class AssessTest(unittest.TestCase):
         result = sm.assess(status(state_age=timedelta(days=3)), config(), NOW)  # 何日前からかが分かるように
         self.assertEqual(result.alerts[0], f"監視が止まっています（{(NOW - timedelta(days=3)).astimezone(sm.JST):%-m/%-d %H:%M} から）")
 
+        # 値の取得に失敗している間は、判定の時点（昨日）ではなく、実際のいまと比べて日付を付ける
+        s = status(state_age=timedelta(hours=1))
+        self.assertIn("（10/", sm.assess(s, config(), NOW, NOW + timedelta(days=1)).alerts[0])
+
     def test_tint(self):
         self.assertEqual([sm.warning_tint(v, 80) for v in (64, 65, 79, 80)], ["normal", "warning", "warning", "critical"])
 
@@ -338,6 +342,31 @@ class ReaderTest(unittest.TestCase):
                          [("Http5xx", 300, ["Sum"], timedelta(hours=24)), ("PhpFatalError", 300, ["Sum"], timedelta(hours=24))])
         self.assertEqual([c.latest for c in result.counters], [11.0, 11.0])
         self.assertEqual(result.counters[0].alerting, True)  # 5 分間に 11 件（5 件以上）
+
+    def test_a_count_is_red_for_five_minutes_only(self):
+        # 終わりの時刻を分にそろえたら、5〜10 分前の区間が「ちょうど 10 分前」になり、赤が 10 分続いた（2026-12-25）
+        happened, red = NOW + timedelta(seconds=30), []
+
+        def answer(**call):
+            start = call["StartTime"]
+            index = (happened - start) // timedelta(seconds=call["Period"])
+            inside = call["Statistics"] == ["Sum"] and happened < call["EndTime"]
+            at = start + index * timedelta(seconds=call["Period"])
+            return {"Datapoints": [{"Timestamp": at, "Sum": 9.0}] if inside else []}
+
+        cloudwatch = mock.Mock(**{"get_metric_statistics.side_effect": answer})
+        reader = sm.AwsReader(config())
+        for minute in range(1, 15):
+            _, counters = reader._values(cloudwatch, NOW + timedelta(minutes=minute, seconds=20))
+            red += [minute] if counters[0].alerting else []
+        self.assertEqual(red, [1, 2, 3, 4, 5])
+
+    def test_the_window_is_a_multiple_of_the_period(self):
+        for period in (60, 120, 240, 300, 3600):
+            for datapoints in (1, 3, 5):
+                window = sm.MetricSpec("a", "b", "c", (), 80, period, datapoints).window.total_seconds()
+                self.assertEqual(window % period, 0)
+                self.assertGreaterEqual(window, max(900, period * (datapoints + 2)))
 
     def test_the_newest_period_is_always_complete(self):
         # 区間の途中の値を読むと、直前の 5 分間に 40 件あっても「1 件」になり、赤が出ない
