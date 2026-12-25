@@ -494,6 +494,10 @@ class LocalReader:
             # 1 度も読めていない先は、つながっているのを初めて見た時刻から数える（1 度もバックアップに成功していない先が
             # 3 日続いたときも、気付けるように）
             now = datetime.now(timezone.utc)
+            # 初めて見た先の時刻を読めないときは、1 度だけ次の取得で読み直す（起動の直後は、保つ前の値が無い。
+            # 1 度の時間切れで、古い方のディスクの「N 日前」が 5 分間出ていた）
+            if any(name not in self.backup_known and name not in self.backup_times for name in mounts):
+                self.backup_read_at = float("-inf")
             self.backup_times = {name: self.backup_known.get(name) or self.backup_times.get(name) or now
                                  for name in mounts}
 

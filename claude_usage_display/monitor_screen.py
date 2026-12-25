@@ -426,7 +426,10 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     title_font = fit(config.title, title_right - title_left, 15, 6)
     pill = layout.pill
     if same_row:
-        pill = (max(pill[0], round(title_left + length(title_font, config.title) + TITLE_GAP)), *pill[1:])
+        # 右も、時刻に日付が付いて長くなったときだけ、時刻の手前まで詰める（帯と文言が日付に重なっていた。2026-12-25）
+        stamp_left = width - layout.inset - length(stamp_font, stamp)
+        pill = (max(pill[0], round(title_left + length(title_font, config.title) + TITLE_GAP)), pill[1],
+                min(pill[2], int(stamp_left - TITLE_GAP)), pill[3])
     # 異常の文言を大きく出す設定（横置きだけ）: 異常のあるときだけ、見出しのロゴ・名前・右上の時刻を出さず、
     # 見出しの行をまるごと帯と文言に使う（2026-11-02 ユーザーの指示。それまでは名前だけを消していた）。
     # 異常が無いときは、ロゴ・名前・時刻を出し、点と短い文言のまま

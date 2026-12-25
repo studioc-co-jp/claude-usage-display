@@ -614,6 +614,36 @@ class WatchdogTest(unittest.TestCase):
                 self.assertEqual((clock[0], runner.watchdog.beat_at), (3600, 3600))
             self.assertLessEqual(max(waits), 30)
 
+    def test_waiting_for_a_display_or_a_person_counts_as_progress(self):
+        # _wait を通らない待ち方。合図が無いと、正常なのに 10 分ごとに終わる
+        from tests.test_server_monitor import config
+
+        monitor_args = argparse.Namespace(flip=False, device="3.5", brightness=30, interval=60, portrait=False)
+        for make in (lambda: cli.Runner(make_args()),
+                     lambda: cli.MonitorRunner(monitor_args, config(), reader=mock.Mock())):
+            for away in (False, True):
+                runner = make()
+                with self.subTest(runner=type(runner).__name__, away=away):
+                    clock, silent = [0.0], []
+                    runner.watchdog = cli._Watchdog()
+                    runner.watchdog.start, runner.watchdog.beat_at = mock.Mock(), 0.0
+                    runner.presence = mock.Mock(enabled=True, away=lambda: away)
+                    runner.display = mock.Mock() if away else None
+                    runner._connect, runner._blank = lambda: False, lambda: True
+                    runner.fetch, runner._shutdown = mock.Mock(return_value=None), mock.Mock()
+
+                    def wait(seconds):
+                        clock[0] += max(seconds, 0.01)
+                        silent.append(clock[0] - runner.watchdog.beat_at)
+                        if clock[0] > cli.STUCK_SECONDS * 2:
+                            runner.stop.set()
+
+                    runner.stop.wait = wait
+                    with mock.patch.object(cli.time, "monotonic", lambda: clock[0]), self.assertLogs(cli.log, "INFO"):
+                        runner.loop()
+                    runner.watchdog.start.assert_called_once_with()  # 見張りが動いている
+                    self.assertLess(max(silent), 60)
+
 
 class IconsTest(unittest.TestCase):
     def test_icons_follow_the_folder_without_a_restart(self):

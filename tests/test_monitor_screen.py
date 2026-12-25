@@ -1,3 +1,4 @@
+import itertools
 import tempfile
 import unittest
 from dataclasses import replace
@@ -5,12 +6,12 @@ from unittest import mock
 from datetime import timedelta
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from claude_usage_display import monitor_screen as ms
 from claude_usage_display import server_monitor as sm
 from claude_usage_display.gauge import BACKGROUND, ICON_GAP, ICON_SIZE, ORANGE, RED, SECONDARY, load_icons
-from claude_usage_display.render import SMALL_WEIGHT, font
+from claude_usage_display.render import SMALL_WEIGHT, as_of, font
 from tests.test_server_monitor import NOW, config, status
 
 
@@ -463,6 +464,33 @@ class HeaderTest(unittest.TestCase):
         gap = [image.getpixel((x, middle)) for x in range(round(end) + 2, round(end) + ms.TITLE_GAP - 1)]
         self.assertTrue(all(near(p, RED) for p in gap), gap)
 
+    def test_the_date_of_old_values_does_not_overlap_the_status(self):
+        # 日付の分だけ長くなった時刻が、同じ行の帯や文言に重なっていた（2026-12-25）
+        original = ImageDraw.ImageDraw.text
+        for title, layout, values, error in itertools.product(
+                ("example.com", "短い名前"), (ms.LANDSCAPE, ms.LANDSCAPE_LARGE, ms.LANDSCAPE_LARGE_COUNTERS),
+                ((92, 61, 47, 3), (23, 61, 47, 3)), ("通信できません", "AWS の鍵か権限が合いません")):
+            cfg, spans = config(title=title), []
+
+            def text(self, xy, text, font=None, anchor="la", **kwargs):
+                if xy[1] <= 30 * layout.k:  # 見出しの行
+                    left = xy[0] - font.getlength(text) * {"l": 0, "m": 0.5, "r": 1}[anchor[0]]
+                    spans.append((left, left + font.getlength(text), text))
+                original(self, xy, text, font=font, anchor=anchor, **kwargs)
+
+            st = status(values=values)
+            with self.subTest(title=title, layout=layout.size, red=values[0] > 80, error=error), \
+                    mock.patch.object(ImageDraw.ImageDraw, "text", text), \
+                    mock.patch.object(ms, "as_of", lambda at, now=None: as_of(at.replace(month=12, day=30), NOW)):
+                image = ms.render(st, sm.assess(st, cfg, NOW), cfg, error, layout=layout)
+                name, middle, stamp = sorted(spans)
+                self.assertIn("12/30", stamp[2])
+                self.assertLess(name[1], middle[0])
+                self.assertLess(middle[1], stamp[0])
+                if values[0] > 80:  # 白い帯も、時刻の手前で終わる
+                    y = round((layout.pill[1] + layout.pill[3]) / 2 * layout.k)
+                    self.assertTrue(near(image.getpixel((int(stamp[0]) - 2, y)), RED))
+
 
 class HiddenTitleTest(unittest.TestCase):
     """異常の文言を大きく出す設定（large_alerts = true）。異常のあるときだけ、見出しの名前を出さず、行いっぱいに出す。"""
@@ -537,6 +565,11 @@ class HiddenTitleTest(unittest.TestCase):
             layout = ms.layout_for(size, False)
             self.assertNotEqual(ms.render(alert, assessment, cfg, layout=layout).tobytes(),
                                 ms.render(alert, assessment, cfg, "通信できません", layout=layout).tobytes())
+        with mock.patch.object(ms, "as_of", return_value="12/30 23:58 時点") as when, \
+                mock.patch.object(ms, "_stale_lines", wraps=ms._stale_lines) as lines:
+            ms.render(alert, assessment, cfg, "通信できません")
+        when.assert_called_with(assessment.alert_at)
+        self.assertEqual(lines.call_args.args[1], "12/30 23:58 時点・通信できません")
 
     def test_lines_of_an_old_alert_keep_the_count_and_the_time(self):
         # 長い異常では、理由の末尾と「ほか N 件」が消えていた（2026-12-25）

@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from PIL import Image, ImageDraw
 
@@ -51,6 +52,13 @@ class AsOfTest(unittest.TestCase):
         at = datetime(2026, 12, 31, 6, 22, tzinfo=timezone.utc)  # 日本時間 12/31 15:22
         for hours, expected in ((8, "15:22 時点"), (9, "12/31 15:22 時点"), (72, "12/31 15:22 時点")):  # 9 時間後は年明け
             self.assertEqual(as_of(at, at + timedelta(hours=hours)), expected)
+
+
+    def test_the_bar_screen_shows_the_date_of_old_values(self):
+        shown = []
+        with mock.patch.object(ImageDraw.ImageDraw, "text", lambda self, xy, text, **kwargs: shown.append(text)):
+            render(Snapshot((Meter("週次", 3, NOW),), NOW - timedelta(days=3)), NOW, "通信できません")
+        self.assertTrue([text for text in shown if as_of(NOW - timedelta(days=3), NOW) in text], shown)
 
 
 class SeverityTest(unittest.TestCase):

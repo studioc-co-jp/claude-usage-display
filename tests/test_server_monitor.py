@@ -412,6 +412,8 @@ class ReaderTest(unittest.TestCase):
         # 3,000 文字の理由で、1 回の描画に 43 秒かかった（2026-12-25）
         state = sm.parse_state({"http:a": {"alerting": True, "reason": "あ" * 3000, "name": None}}, NOW)
         self.assertEqual(len(state.incidents[0].reason), sm.TEXT_LIMIT)
+        named = sm.parse_state({"http:a": {"alerting": True, "reason": "x", "name": "あ" * 3000}}, NOW)
+        self.assertLessEqual(len(config().display_name(named.incidents[0])), sm.TEXT_LIMIT)
         self.assertNotIn("None", config().display_name(state.incidents[0]))
 
     def test_unexpected_state_files_do_not_stop_the_resident(self):

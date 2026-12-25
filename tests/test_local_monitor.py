@@ -2,6 +2,7 @@ import os
 import plistlib
 import re
 import subprocess
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -151,7 +152,10 @@ class CpuTest(unittest.TestCase):
         first = lm.swap_pages(reader_host)
         vm_stat = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
         counted = sum(int(m) for m in re.findall(r"^Swap(?:ins|outs):\s+(\d+)\.", vm_stat, re.MULTILINE))
-        second = lm.swap_pages(reader_host)
+        # macOS は、続けて読むと最長で約 1 秒前の値を返す（2026-12-25 に実測。Mac が重いときに 1 度落ちた）
+        end = time.monotonic() + 5
+        while (second := lm.swap_pages(reader_host)) < counted and time.monotonic() < end:
+            time.sleep(0.2)
         self.assertLessEqual(first, counted)
         self.assertLessEqual(counted, second)
 
@@ -278,10 +282,10 @@ class BackupReadingTest(unittest.TestCase):
         self.reader.backup_times, self.reader.backup_known = {}, {}
         self.reader.backup_read_at, self.reader.backup_running = float("-inf"), False
 
-    def read_at(self, clock, running, last=NOW, info=destinations("backup", "backup2"), listing=None):
+    def read_at(self, clock, running, last=NOW, info=destinations("backup", "backup2"), listing=None, unread=()):
         """（時刻を読んだ回数, 起動したコマンドの数）。"""
-        times = {} if last is None else {"backup": last}
-        with mock.patch.object(lm, "backup_times", return_value=times) as read, \
+        times = lambda mounts: {} if last is None else {name: last for name in mounts if name not in unread}  # noqa: E731
+        with mock.patch.object(lm, "backup_times", side_effect=times) as read, \
                 mock.patch.object(lm, "recorded_backup", return_value=None), \
                 mock.patch.object(lm, "_run", side_effect=lambda c, timeout=10: info if "tmutil" in c[0] else listing) as run, \
                 mock.patch.object(lm.time, "monotonic", return_value=clock):
@@ -296,6 +300,25 @@ class BackupReadingTest(unittest.TestCase):
         for clock, running, expected in steps:
             with self.subTest(clock=clock):
                 self.assertEqual(self.read_at(clock, running), expected)
+
+    def test_a_destination_not_read_at_the_start_is_read_again_once(self):
+        # 起動の直後に新しい方の時刻だけを読めないと、古い方の「2 日前」が 5 分間出ていた（2026-12-25）
+        old = NOW - timedelta(days=2)
+        self.assertEqual(self.read_at(0.0, False, last=old, unread=("backup2",)), (1, 1))
+        self.assertEqual(self.reader.last_backup, old)
+        self.assertEqual(self.read_at(60.0, False), (1, 1))
+        self.assertEqual(self.reader.last_backup, NOW)
+
+    def test_a_destination_that_can_not_be_read_is_not_read_every_minute(self):
+        steps = ((0.0, (1, 1)), (60.0, (1, 1)), (120.0, (0, 0)), (359.0, (0, 0)), (360.0, (1, 1)), (420.0, (0, 0)))
+        for clock, expected in steps:
+            with self.subTest(clock=clock):
+                self.assertEqual(self.read_at(clock, False, unread=("backup2",)), expected)
+
+    def test_a_failed_list_of_destinations_is_read_again_at_the_next_fetch(self):
+        self.read_at(0.0, False)
+        self.assertEqual(self.read_at(300.0, False, info=None), (0, 1))
+        self.assertEqual(self.read_at(360.0, False), (1, 1))
 
     def test_one_of_two_destinations_is_missing(self):
         self.read_at(0.0, False)
