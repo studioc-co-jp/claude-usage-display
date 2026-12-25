@@ -432,6 +432,7 @@ class LocalReader:
         self.previous_swap: tuple[float, int] | None = None
         self.swap_busy_since: float | None = None
         self.last_backup: datetime | None = None
+        self.backup_known: dict[str, datetime] = {}  # 実際に読めた、バックアップ先ごとの最後の時刻
         self.backup_times: dict[str, datetime] = {}
         self.backup_missing: tuple[tuple[str, bool], ...] = ()
         self.backup_read_at = float("-inf")
@@ -474,20 +475,27 @@ class LocalReader:
         due = time.monotonic() - self.backup_read_at >= BACKUP_INTERVAL
         if not (finished or due or self.last_backup is None or self.backup_missing):
             return
+        listed = _run(["/usr/bin/tmutil", "destinationinfo", "-X"])
+        if listed is None:  # 1 度の時間切れで、前の状態を捨てない（次の取得で読み直す）
+            self.backup_read_at = float("-inf")
+            return
         self.backup_read_at = time.monotonic()
-        destinations = parse_destinations((_run(["/usr/bin/tmutil", "destinationinfo", "-X"]) or "").encode())
+        destinations = parse_destinations(listed.encode())
         missing = [name for name, mount in destinations if mount is None]
         locked = parse_locked_volumes((_run(["/usr/sbin/diskutil", "apfs", "list", "-plist"], timeout=30) or "").encode()
                                       ) if missing else set()
         self.backup_missing = tuple((name, name in locked) for name in missing)
         if not running:  # バックアップ中は、時刻を画面に出さない
             mounts = {name: mount for name, mount in destinations if mount}
-            read = backup_times(mounts)
-            self.last_backup = max(read.values(), default=None) or recorded_backup()
-            # 時刻を読めない先は、前に読めた時刻か、つながっているのを初めて見た時刻から数える（1 度もバックアップに
-            # 成功していない先が 3 日続いたときも、気付けるように）
+            # 時刻を読めない先は、前に読めた時刻のままにする（1 台の時間切れで、古い方の時刻へ下がらないように）
+            self.backup_known.update(backup_times(mounts))
+            self.last_backup = max((at for name, at in self.backup_known.items() if name in mounts),
+                                   default=None) or recorded_backup()
+            # 1 度も読めていない先は、つながっているのを初めて見た時刻から数える（1 度もバックアップに成功していない先が
+            # 3 日続いたときも、気付けるように）
             now = datetime.now(timezone.utc)
-            self.backup_times = {name: read.get(name) or self.backup_times.get(name) or now for name in mounts}
+            self.backup_times = {name: self.backup_known.get(name) or self.backup_times.get(name) or now
+                                 for name in mounts}
 
     def _thermal(self) -> int | None:
         state = ctypes.c_uint64()

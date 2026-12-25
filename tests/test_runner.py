@@ -3,6 +3,8 @@ import errno
 import io
 import os
 import signal
+import subprocess
+import sys
 import time
 import unittest
 from dataclasses import replace as cli_replace
@@ -583,6 +585,36 @@ class SavedUsageTest(unittest.TestCase):
         self.assertEqual(len([m for m in logs.output if "保存できません" in m]), 1)
 
 
+class WatchdogTest(unittest.TestCase):
+    """固まった常駐は、launchd の KeepAlive では起動し直されない（2026-12-25）。"""
+
+    def run_child(self, body):
+        code = ("import sys, time; from claude_usage_display import __main__ as cli\n"
+                "dog = cli._Watchdog(0.4)\ndog.start()\n" + body)
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30,
+                              cwd=Path(cli.__file__).resolve().parent.parent)
+
+    def test_a_stuck_process_exits_and_tells_where_it_was(self):
+        result = self.run_child("def stuck():\n    time.sleep(20)\nstuck()\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("in stuck", result.stderr)
+
+    def test_a_process_that_keeps_going_is_left_alone(self):
+        result = self.run_child("for _ in range(20):\n    time.sleep(0.05); dog.beat()\nsys.exit(7)\n")
+        self.assertEqual(result.returncode, 7)
+
+    def test_long_waits_count_as_progress(self):
+        for presence in (mock.Mock(enabled=False), mock.Mock(enabled=True, away=lambda: False)):
+            runner = cli.Runner(make_args())
+            runner.presence, waits = presence, []
+            clock = [0.0]
+            runner.stop.wait = lambda seconds: (waits.append(seconds), clock.__setitem__(0, clock[0] + seconds))
+            with mock.patch.object(cli.time, "monotonic", lambda: clock[0]):
+                runner._wait(3600)
+                self.assertEqual((clock[0], runner.watchdog.beat_at), (3600, 3600))
+            self.assertLessEqual(max(waits), 30)
+
+
 class IconsTest(unittest.TestCase):
     def test_icons_follow_the_folder_without_a_restart(self):
         import tempfile
@@ -915,6 +947,21 @@ class ArgumentsTest(unittest.TestCase):
             with self.subTest(argv=argv), mock.patch.object(cli, "cmd_preview", return_value=0) as preview:
                 cli.main(argv)
                 self.assertEqual(preview.call_args.args[0].size, expected)
+
+    def test_model_can_be_given_after_the_command(self):
+        # 自動起動の登録は、オプションを run の後ろに置く（2026-12-25 までは、登録では --model を使えなかった）
+        for argv, expected in ((["run"], "Fable"), (["--model", "Opus", "run"], "Opus"), (["run", "--model", "Opus"], "Opus")):
+            with self.subTest(argv=argv), mock.patch.object(cli, "cmd_run", return_value=0) as run:
+                cli.main(argv)
+                self.assertEqual(run.call_args.args[0].model, expected)
+
+    def test_every_theme_accepts_icons(self):
+        # 横棒の画面にアイコンのフォルダを付けると、TypeError で常駐が落ちた（2026-12-25）
+        icons = {"claude": Image.new("RGBA", (40, 40), (255, 255, 255, 255))}
+        for name, draw in cli.THEMES.items():
+            with self.subTest(theme=name):
+                image = draw(snapshot(), datetime.now(timezone.utc), None, size=(480, 320), icons=icons)
+                self.assertEqual(image.size, (480, 320))
 
     def test_theme_defaults_to_gauge_and_classic_stays_available(self):
         for argv, expected in ((["run"], "gauge"), (["run", "--theme", "classic"], "classic"),

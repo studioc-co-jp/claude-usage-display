@@ -274,7 +274,7 @@ def _logo(path: str | None) -> Image.Image | None:
         return None
     try:
         return _load_logo(path)
-    except OSError:  # 書き込みの途中か、画像ではない（常駐は止めない）
+    except Exception:  # noqa: BLE001 - 書き込みの途中・壊れた画像（SyntaxError など）でも、常駐は止めない
         return None
 
 

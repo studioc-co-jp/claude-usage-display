@@ -216,10 +216,10 @@ class AssessTest(unittest.TestCase):
 
     def test_single_incident_shows_its_name_and_reason(self):
         """件数だけでは本物の障害かが分からないので、1 件なら表示名と理由の最初の文を出す（括弧の中は除く）。"""
-        ledger = sm.Incident("ledger", "ledger", "本番の台帳（aaaa）と監視の設定（bbbb）が違う。開発機で流し直す",
-                             None, "監視の設定")
-        result = sm.assess(status(incidents=(ledger,)), config(), NOW)
-        self.assertEqual(result.warnings, ("監視の設定: 本番の台帳と監視の設定が違う",))
+        settings = sm.Incident("settings", "settings", "設定ファイル（aaaa）が見本（bbbb）と違う。書き直す",
+                               None, "見本の設定")
+        result = sm.assess(status(incidents=(settings,)), config(), NOW)
+        self.assertEqual(result.warnings, ("見本の設定: 設定ファイルが見本と違う",))
         # 表示名が状態ファイルに無ければ ID で出す
         job = sm.Incident("job", "nightly-backup", "直近の実行が失敗", None)
         self.assertEqual(sm.assess(status(incidents=(job,)), config(), NOW).warnings,
@@ -407,6 +407,12 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(sm.assess(s, config(), values).alert_at, expected)
         over = dataclasses.replace(status(values=(92, 61, 47, 3)), monitor_at=hours(6))
         self.assertEqual(sm.assess(over, config(), NOW).alert_at, over.fetched_at)
+
+    def test_a_very_long_reason_is_cut_before_it_is_drawn(self):
+        # 3,000 文字の理由で、1 回の描画に 43 秒かかった（2026-12-25）
+        state = sm.parse_state({"http:a": {"alerting": True, "reason": "あ" * 3000, "name": None}}, NOW)
+        self.assertEqual(len(state.incidents[0].reason), sm.TEXT_LIMIT)
+        self.assertNotIn("None", config().display_name(state.incidents[0]))
 
     def test_unexpected_state_files_do_not_stop_the_resident(self):
         for document in ([], "x", None, 3):

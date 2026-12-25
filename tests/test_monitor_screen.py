@@ -9,7 +9,7 @@ from PIL import Image
 
 from claude_usage_display import monitor_screen as ms
 from claude_usage_display import server_monitor as sm
-from claude_usage_display.gauge import BACKGROUND, ICON_GAP, ICON_SIZE, ORANGE, RED, SECONDARY
+from claude_usage_display.gauge import BACKGROUND, ICON_GAP, ICON_SIZE, ORANGE, RED, SECONDARY, load_icons
 from claude_usage_display.render import SMALL_WEIGHT, font
 from tests.test_server_monitor import NOW, config, status
 
@@ -522,6 +522,11 @@ class HiddenTitleTest(unittest.TestCase):
             logo = Path(directory) / "logo.png"
             logo.write_bytes(b"\x89PNG")  # 書き込みの途中
             self.assertIsNone(ms._logo(str(logo)))
+            for error in (SyntaxError("broken PNG file"), Image.DecompressionBombError("大きすぎる")):
+                with mock.patch("PIL.Image.open", side_effect=error):
+                    self.assertIsNone(ms._logo(str(logo)))
+                    (Path(directory) / "claude.png").write_bytes(b"x")
+                    self.assertEqual(load_icons(directory), {})
 
     def test_red_header_tells_when_the_values_are_old(self):
         # 赤の間は右上の時刻を出さないので、取得に失敗していても画像が 1 ピクセルも変わらなかった（2026-12-25）
@@ -537,7 +542,7 @@ class HiddenTitleTest(unittest.TestCase):
         # 長い異常では、理由の末尾と「ほか N 件」が消えていた（2026-12-25）
         width = 416  # 3.5 インチの帯の、文字を置ける幅（5.2 インチはこれより広い）
         stale = "14:05 時点・通信できません"
-        long_name = "会員向けの申し込みフォーム HTTP 503"
+        long_name = "とても長い名前の見本のページ HTTP 503"
         for alerts, expected in (
                 (("CPU 92%（80% 以上が 5 分）",), ["CPU 92%（80% 以上が 5 分）", stale]),
                 (("トップ HTTP 503", "CPU 92%"), ["トップ HTTP 503　ほか 1 件", stale]),

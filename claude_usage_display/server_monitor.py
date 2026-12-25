@@ -371,13 +371,17 @@ def parse_state(document: dict, updated_at: datetime) -> MonitorState:
             since = datetime.fromtimestamp(entry["since"], timezone.utc)
         except (KeyError, TypeError, ValueError, OverflowError, OSError):  # 無いか、時刻として読めない
             since = None
-        incidents.append(Incident(kind, name or kind, str(entry.get("reason", "")), since, str(entry.get("name", ""))))
+        # 例外の全文などの長い文言は、画面に収める計算に何分もかかるので切る
+        incidents.append(Incident(kind, name or kind, str(entry.get("reason") or "")[:TEXT_LIMIT], since,
+                                  str(entry.get("name") or "")[:TEXT_LIMIT]))
     incidents.sort(key=lambda i: (i.since or updated_at, i.kind, i.name))
     return MonitorState(tuple(incidents), updated_at)
 
 
 # 見出しの注意に出す名前の上限（文字数）。長いと 480×320 の 1 行に理由が収まらない
 NAME_LIMIT = 20
+# 状態ファイルから読む名前と理由の上限（文字数）。画面に出せるのは 60 文字ほど
+TEXT_LIMIT = 200
 
 
 def short_reason(reason: str) -> str:

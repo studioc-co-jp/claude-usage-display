@@ -18,8 +18,10 @@ run と preview に --gemini を付けると、Antigravity の Gemini の枠（a
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import logging
 import math
+import os
 import re
 import signal
 import sys
@@ -48,6 +50,7 @@ log = logging.getLogger("claude_usage_display")
 
 DEVICE_RETRY_SECONDS = 10
 SAVED_USAGE = Path.home() / "Library/Caches/claude-usage-display/usage.json"  # 最後に取れた利用枠の値（常駐だけが使う）
+STUCK_SECONDS = 600  # 常駐の処理がこの秒数進まなければ、固まったとみなして終了する（launchd が起動し直す）
 RETRY_SECONDS = 5  # 利用枠の取得で通信に失敗したとき、1 度だけすぐに取り直すまでの秒数
 TRANSIENT_INTERVAL = 30  # 取り直しても通信できない間の、取得の間隔（秒）。2 分待つと、戻った後も「通信できません」が残る
 DEVICE_IDS ="・".join([f"{TURZX_VID:04x}:{pid:04x}" for pid in TURZX_MODELS] + [f"{VID:04x}:{PID:04x}"])
@@ -127,8 +130,8 @@ def fit_to(image: Image.Image, size: tuple[int, int]) -> Image.Image:
     return canvas
 
 
-def _classic(snapshot, now, status=None, labels=("5時間", "週次", "Fable週次"), size=SIZES["480x320"]):
-    """横棒の画面は 480×320 だけなので、ほかの大きさの画面には拡大して中央に置く。"""
+def _classic(snapshot, now, status=None, labels=("5時間", "週次", "Fable週次"), size=SIZES["480x320"], icons=None):
+    """横棒の画面は 480×320 だけなので、ほかの大きさの画面には拡大して中央に置く。アイコンは出さない（``icons`` は使わない）。"""
     return fit_to(render.render(snapshot, now, status, labels), size)
 
 
@@ -283,6 +286,33 @@ class _Stopping(BaseException):
     """取得の途中で終了の合図を受けた（取得の処理の ``except Exception`` に捕まらないよう、BaseException にする）。"""
 
 
+class _Watchdog:
+    """常駐の処理が固まったら、プロセスを終える見張り。
+
+    launchd の KeepAlive は、プロセスが終わったときしか起動し直さない。USB や OS の呼び出しから戻らないと、古い画面を
+    出したまま止まり続ける。時間は ``time.monotonic``（macOS では、スリープの間は進まない）で数えるので、スリープや
+    時計の変更では働かない。
+    """
+
+    def __init__(self, limit: float = STUCK_SECONDS):
+        self.limit = limit
+        self.beat_at = time.monotonic()
+
+    def beat(self) -> None:
+        self.beat_at = time.monotonic()
+
+    def start(self) -> None:
+        self.beat()
+        threading.Thread(target=self._watch, name="watchdog", daemon=True).start()
+
+    def _watch(self) -> None:
+        while time.monotonic() - self.beat_at <= self.limit:
+            time.sleep(min(30, self.limit / 4))
+        log.error("処理が %d 分以上進まないので、終了して起動し直します。止まっていた場所:", self.limit // 60)
+        faulthandler.dump_traceback()  # どこで止まったかをログ（標準エラー）に残す
+        os._exit(1)  # 固まった処理は待たない
+
+
 class _Resident:
     """3 つの常駐の共通部分: ディスプレイの接続と操作の失敗の扱い、席を離れている間の消灯（焼き付き対策）。"""
 
@@ -294,6 +324,7 @@ class _Resident:
         self.send_error: str | None = None
         self.failures = 0  # ディスプレイへの操作が続けて失敗した回数
         self.interruptible = False  # 終了の合図で、いまの処理を打ち切ってよいか（取得の間だけ）
+        self.watchdog = _Watchdog()
         self.presence = Presence(getattr(self.args, "away_minutes", 0))
         self.blanked = False
 
@@ -423,16 +454,15 @@ class _Resident:
 
     def _wait(self, seconds: float, wake=None) -> None:
         """``seconds`` 待つ。消灯を使うときは、その間も ``wake``（既定は席を離れたか）を確かめ、真になったら待つのをやめる。"""
-        if not self.presence.enabled:
-            self.stop.wait(seconds)
-            return
-        wake = wake or self.presence.away
+        wake = (wake or self.presence.away) if self.presence.enabled else (lambda: False)
+        step = POLL_SECONDS if self.presence.enabled else 30
         end = time.monotonic() + seconds
         while not self.stop.is_set():
             left = end - time.monotonic()
             if left <= 0:
                 return
-            self.stop.wait(min(left, POLL_SECONDS))
+            self.stop.wait(min(left, step))
+            self.watchdog.beat()
             if wake():
                 return
 
@@ -591,7 +621,9 @@ class Runner(_Resident):
         return max(1.0, min(to_next_minute, to_next_fetch))
 
     def loop(self) -> int:
+        self.watchdog.start()
         while not self.stop.is_set():
+            self.watchdog.beat()
             if self.display is None and not self._connect():
                 self.stop.wait(DEVICE_RETRY_SECONDS)
                 continue
@@ -713,7 +745,9 @@ class MonitorRunner(_Resident):
         self.assessment = self.fetch()
 
     def loop(self) -> int:
+        self.watchdog.start()
         while not self.stop.is_set():
+            self.watchdog.beat()
             if self.display is None and not self._connect():
                 self.stop.wait(DEVICE_RETRY_SECONDS)
                 continue
@@ -907,6 +941,8 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("--theme", choices=THEMES, default=DEFAULT_THEME, help=theme_help)
 
     def add_gemini_options(p) -> None:
+        # 自動起動の登録ではコマンドの後ろにしかオプションを置けないので、後ろでも受ける（書かなければ前の値のまま）
+        p.add_argument("--model", default=argparse.SUPPRESS, help="モデル別週次で表示するモデル名（既定: Fable）")
         p.add_argument("--gemini", action="store_true",
                        help="Antigravity の Gemini の枠も出す（下の段。ゲージ型の画面だけ）")
         p.add_argument("--agy", help="agy（Antigravity の CLI）のパス（既定: PATH と /opt/homebrew/bin などから探す）")

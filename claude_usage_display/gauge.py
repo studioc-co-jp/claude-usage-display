@@ -338,7 +338,7 @@ def load_icons(directory: str | Path) -> dict[str, Image.Image]:
         if path.is_file():
             try:
                 icons[name] = load_mark(path)
-            except OSError:  # 書き込みの途中か、画像ではない（常駐は止めず、無いものとして描く）
+            except Exception:  # noqa: BLE001 - 書き込みの途中・壊れた画像（SyntaxError など）でも、無いものとして描く
                 continue
     return icons
 
