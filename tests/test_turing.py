@@ -1,12 +1,17 @@
 import unittest
+from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from claude_usage_display.turing import (
+    FULL_FRAME_EVERY,
     Command,
     Orientation,
+    IncompleteWrite,
     TuringRevA,
+    UsbTransport,
     brightness_level,
+    changed_regions,
     encode_command,
     encode_orientation,
     location_id,
@@ -113,6 +118,124 @@ class TuringRevATest(unittest.TestCase):
     def test_flip_uses_reverse_landscape(self):
         TuringRevA(self.transport, flipped=True).initialize(brightness=30)
         self.assertEqual(self.transport.writes[-3][6], 103)
+
+
+class Panel(FakeTransport):
+    """届いたとおりに画素を並べるパネルの代わり（横向き 480×320）。規則に反する送り方なら失敗する。"""
+
+    def __init__(self):
+        super().__init__()
+        self.pixels = bytearray(480 * 320 * 2)
+        self.waiting = []  # これから届く画素の行（書く位置・長さ）
+        self.sent = 0
+
+    def write(self, data: bytes) -> None:
+        super().write(data)
+        self.sent += len(data)
+        if not self.waiting:
+            assert len(data) == 6, "コマンドは 1 つずつ送る"
+            if data[5] == Command.DISPLAY_BITMAP:
+                x, y = (data[0] << 2) | (data[1] >> 6), ((data[1] & 63) << 4) | (data[2] >> 4)
+                ex, ey = ((data[2] & 15) << 6) | (data[3] >> 2), ((data[3] & 3) << 8) | data[4]
+                self.waiting = [((row * 480 + x) * 2, (ex - x + 1) * 2) for row in range(y, ey + 1)]
+            return
+        assert len(data) % 64 == 0, "画素は 64 バイトの倍数で区切る"
+        while data:
+            position, length = self.waiting.pop(0)
+            part, data = data[:length], data[length:]
+            self.pixels[position:position + len(part)] = part
+            if len(part) < length:
+                self.waiting.insert(0, (position + len(part), length - len(part)))
+
+
+class PartialUpdateTest(unittest.TestCase):
+    """全画面の転送は約 1.87 秒かかるので、変わった区画だけを送る（2026-12-25）。"""
+
+    def setUp(self):
+        self.panel = Panel()
+        self.display = TuringRevA(self.panel)
+        self.image = Image.new("RGB", (480, 320), (0, 0, 0))
+        ImageDraw.Draw(self.image).ellipse((40, 40, 200, 200), fill=(0, 145, 255))
+        self.display.show(self.image)
+
+    def changed(self, *boxes, color=(255, 255, 255)):
+        image = self.image.copy()
+        for box in boxes:
+            ImageDraw.Draw(image).rectangle(box, fill=color)
+        return image
+
+    def test_panel_shows_exactly_the_new_image(self):
+        steps = (self.changed((400, 12, 423, 25)), self.changed((0, 0, 0, 0), (479, 319, 479, 319)),
+                 self.changed((30, 50, 90, 170), (250, 100, 300, 130), color=(255, 146, 48)),
+                 self.changed((0, 0, 479, 319)), self.image)
+        for number, image in enumerate(steps):
+            with self.subTest(number=number):
+                self.display.show(image)
+                self.assertEqual(self.panel.pixels, to_rgb565le(image))
+                self.assertEqual(self.panel.waiting, [])
+
+    def test_only_the_changed_tiles_are_sent(self):
+        self.panel.sent = 0
+        self.display.show(self.changed((412, 12, 423, 25)))  # 時刻の 1 桁
+        self.assertEqual(self.panel.sent, 6 + 64 * 32 * 2)  # 横 2 区画・縦 2 区画
+        self.panel.sent = 0
+        self.display.show(self.changed((412, 12, 423, 25)))  # 同じ画像なら何も送らない
+        self.assertEqual(self.panel.sent, 0)
+
+    def test_regions_cover_every_difference_and_are_32_pixels_wide(self):
+        boxes = ((5, 5, 6, 6), (100, 0, 164, 40), (100, 41, 300, 60), (470, 310, 479, 319))
+        regions = changed_regions(self.image, self.changed(*boxes, color=(9, 0, 0)))
+        self.assertTrue(all((r - l) % 32 == 0 and l % 32 == 0 for l, _, r, _ in regions))
+        covered = [[any(l <= x < r and t <= y < b for l, t, r, b in regions) for x in range(480)] for y in range(320)]
+        for left, top, right, bottom in boxes:
+            self.assertTrue(all(covered[y][x] for y in range(top, bottom + 1) for x in range(left, right + 1)))
+        self.assertEqual(sum((r - l) * (b - t) for l, t, r, b in regions), sum(map(sum, covered)))  # 重なりが無い
+
+    def test_whole_frame_after_waking_failing_and_once_an_hour(self):
+        whole = 6 + 480 * 320 * 2
+        self.display.blank()
+        self.display.unblank(35)
+        self.panel.sent = 0
+        self.display.show(self.image)
+        self.assertEqual(self.panel.sent, whole)
+        with self.assertRaises(OSError):  # 途中で失敗したら、次は全画面
+            original, self.panel.write = self.panel.write, lambda data: (_ for _ in ()).throw(OSError("失敗"))
+            self.display.show(self.changed((0, 0, 9, 9)))
+        self.panel.write = original
+        self.panel.sent = 0
+        self.display.show(self.changed((0, 0, 9, 9)))
+        self.assertEqual(self.panel.sent, whole)
+        sizes = []
+        for number in range(FULL_FRAME_EVERY + 1):
+            self.panel.sent = 0
+            self.display.show(self.changed((0, 0, number % 2, 9)))
+            sizes.append(self.panel.sent)
+        self.assertTrue(all(s < whole for s in sizes[:-1]))
+        self.assertEqual(sizes[-1], whole)
+
+    def test_portrait_panel_is_a_multiple_of_the_tile(self):
+        display = TuringRevA(FakeTransport(), portrait=True)
+        image = Image.new("RGB", (320, 480))
+        display.show(image)
+        display.transport.writes.clear()
+        ImageDraw.Draw(image := image.copy()).point((319, 479), fill=(255, 0, 0))
+        display.show(image)
+        header, *pixels = display.transport.writes
+        self.assertEqual(header, encode_command(Command.DISPLAY_BITMAP, 288, 464, 319, 479))
+        self.assertEqual(sum(map(len, pixels)), 32 * 16 * 2)
+
+
+class WriteTest(unittest.TestCase):
+    def test_a_partly_sent_transfer_is_an_error(self):
+        # pyusb は、時間切れで一部だけ送れたとき、例外を出さずに送れた長さを返す（2026-12-25）
+        from claude_usage_display.turzx_usb import TurzxUsbTransport
+
+        device = mock.Mock()
+        for transport in (UsbTransport(device), TurzxUsbTransport(device, 1, 0x81)):
+            device.write.return_value = 64
+            transport.write(bytes(64))
+            with self.assertRaises(IncompleteWrite):
+                transport.write(bytes(128))
 
 
 class LocationTest(unittest.TestCase):

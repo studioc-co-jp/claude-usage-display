@@ -15,6 +15,10 @@ USB 転送を任意に分割・結合するため、コマンドと画素が混�
 2. ``SET_ORIENTATION`` は 11 バイト（6 バイトのコマンド＋向き＋幅・高さ）
 3. 画素は 64 バイトの倍数で区切り、合計をちょうど 幅×高さ×2 バイトにする
 4. 画素を送っている途中に、ほかのものを書かない
+
+全画面（307,200 バイト）の転送は約 1.87 秒かかり、速さはディスプレイの側で決まる（docs/handover.md §4-8）。1 分ごとに
+変わるのは時刻や数字だけなので、前に送った画像と違う区画だけを送る（``changed_regions``。2026-12-25、§4-41）。
+規則 3 を守るため、区画の幅は 32 画素（64 バイト）の倍数にする。
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ import errno
 import os
 from enum import IntEnum
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 VID = 0x1A86
 PID = 0x5722
@@ -31,6 +35,9 @@ INTERFACE = 1  # CDC のデータ側インターフェース
 EP_OUT = 0x03
 WRITE_TIMEOUT_MS = 10_000
 CHUNK = 4096  # 64 の倍数
+TILE_WIDTH, TILE_HEIGHT = 32, 16  # 違いを調べる区画。幅は 32 画素（64 バイト）の倍数にする
+FULL_FRAME_RATIO = 0.6  # 違う区画がこの割合を超えたら、全画面を送る
+FULL_FRAME_EVERY = 60   # 区画だけの更新がこの回数続いたら、念のため全画面を送り直す（1 分ごとの更新で約 1 時間）
 
 NATIVE_WIDTH, NATIVE_HEIGHT = 320, 480  # パネル本来の向き（縦長）
 
@@ -56,6 +63,10 @@ class Orientation(IntEnum):
 
 class DeviceNotFound(Exception):
     pass
+
+
+class IncompleteWrite(Exception):
+    """1 回の転送が途中で終わった。同期が崩れるので、接続し直す。"""
 
 
 def is_disconnected(error: BaseException) -> bool:
@@ -103,6 +114,33 @@ def to_rgb565le(image: Image.Image) -> bytes:
         out[j + 1] = value >> 8
         j += 2
     return bytes(out)
+
+
+def changed_regions(before: Image.Image, after: Image.Image) -> list[tuple[int, int, int, int]]:
+    """2 枚の画像で違う所を囲む長方形（左・上・右・下。右と下は含まない）。
+
+    幅が 32 画素の倍数の区画で調べ、横に続く区画と、同じ幅で縦に続く区画を 1 つにまとめる。
+    """
+    channels = ImageChops.difference(before, after).split()
+    difference = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
+    width, height = after.size
+    done, open_runs = [], {}
+    for top in range(0, height, TILE_HEIGHT):
+        bottom = min(top + TILE_HEIGHT, height)
+        runs, start = set(), None
+        for left in range(0, width + TILE_WIDTH, TILE_WIDTH):
+            changed = left < width and difference.crop((left, top, left + TILE_WIDTH, bottom)).getbbox() is not None
+            if changed and start is None:
+                start = left
+            elif not changed and start is not None:
+                runs.add((start, left))
+                start = None
+        for run in [run for run in open_runs if run not in runs]:
+            done.append((run[0], open_runs.pop(run), run[1], top))
+        for run in runs:
+            open_runs.setdefault(run, top)
+    done += [(left, top, right, height) for (left, right), top in open_runs.items()]
+    return sorted(done, key=lambda r: (r[1], r[0]))
 
 
 def _libusb_backend():
@@ -174,7 +212,9 @@ class UsbTransport:
         return cls(device)
 
     def write(self, data: bytes) -> None:
-        self.device.write(EP_OUT, data, timeout=WRITE_TIMEOUT_MS)
+        sent = self.device.write(EP_OUT, data, timeout=WRITE_TIMEOUT_MS)
+        if sent != len(data):  # 時間切れで一部だけ送れたとき、pyusb は例外を出さずに送れた長さを返す
+            raise IncompleteWrite(f"{len(data)} バイトのうち {sent} バイトしか送れませんでした")
 
     def close(self) -> None:
         import usb.util
@@ -195,6 +235,8 @@ class TuringRevA:
         else:
             self.orientation = Orientation.REVERSE_LANDSCAPE if flipped else Orientation.LANDSCAPE
             self.width, self.height = NATIVE_HEIGHT, NATIVE_WIDTH
+        self.shown: Image.Image | None = None  # いまパネルに出ている画像。分からないときは None（次は全画面を送る）
+        self.partial_updates = 0
 
     def _send_pixels(self, frame: bytes) -> None:
         for start in range(0, len(frame), CHUNK):
@@ -216,6 +258,7 @@ class TuringRevA:
         前のプロセスが終わるときに SCREEN_OFF で消しているので、SCREEN_ON も送る
         （消した後に明るさの命令だけで点くかは確かめていない。2026-10-17）。
         """
+        self.shown = None
         self.resync()
         self.transport.write(encode_orientation(self.orientation))
         self.unblank(brightness)
@@ -232,10 +275,30 @@ class TuringRevA:
     def show(self, image: Image.Image) -> None:
         if image.size != (self.width, self.height):
             raise ValueError(f"画像の大きさが合いません: {image.size}")
-        self.show_frame(to_rgb565le(image))
+        image = image.convert("RGB")
+        regions = self._regions(image)
+        self.shown = None  # 途中で失敗したら、何が出ているか分からない
+        if regions is None:
+            self.show_frame(to_rgb565le(image))
+            self.partial_updates = 0
+        else:
+            for left, top, right, bottom in regions:
+                self.transport.write(encode_command(Command.DISPLAY_BITMAP, left, top, right - 1, bottom - 1))
+                self._send_pixels(to_rgb565le(image.crop((left, top, right, bottom))))
+            self.partial_updates += 1
+        self.shown = image
+
+    def _regions(self, image: Image.Image) -> list[tuple[int, int, int, int]] | None:
+        """送る区画。全画面を送るときは None。"""
+        if self.shown is None or self.partial_updates >= FULL_FRAME_EVERY:
+            return None
+        regions = changed_regions(self.shown, image)
+        area = sum((right - left) * (bottom - top) for left, top, right, bottom in regions)
+        return None if area > FULL_FRAME_RATIO * self.width * self.height else regions
 
     def blank(self) -> None:
         """画面を消す（SCREEN_OFF。バックライトも消えることを 2026-10-15 に実機で確かめた）。"""
+        self.shown = None  # 点けた後は全画面を送り直す
         self.transport.write(encode_command(Command.SCREEN_OFF))
 
     def unblank(self, brightness: int) -> None:

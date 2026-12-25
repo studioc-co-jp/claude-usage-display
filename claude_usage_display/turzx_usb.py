@@ -40,7 +40,7 @@ from datetime import datetime, timedelta
 
 from PIL import Image
 
-from .turing import DeviceNotFound, _libusb_backend
+from .turing import DeviceNotFound, IncompleteWrite, _libusb_backend
 
 VID = 0x1CBE
 # PID: (名前, 本来の幅, 本来の高さ)。本来の向きは縦長で、横向きの画像は回してから送る
@@ -167,7 +167,9 @@ class TurzxUsbTransport:
         return cls(device, outs[0], ins[0]), pid
 
     def write(self, data: bytes) -> None:
-        self.device.write(self.ep_out, data, timeout=TIMEOUT_MS)
+        sent = self.device.write(self.ep_out, data, timeout=TIMEOUT_MS)
+        if sent != len(data):  # 時間切れで一部だけ送れたとき、pyusb は例外を出さずに送れた長さを返す
+            raise IncompleteWrite(f"{len(data)} バイトのうち {sent} バイトしか送れませんでした")
 
     def read(self, timeout_ms: int = TIMEOUT_MS) -> bytes:
         # 512 バイトの応答の後に、長さ 0 のパケットが続くことがある（token-dashboard の read）
