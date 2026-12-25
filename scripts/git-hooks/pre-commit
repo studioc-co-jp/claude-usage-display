@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pre-commit hook（2026-11-08 新設・rikkama-platform 05/159）
+# pre-commit hook（2026-11-08 新設）
 #  1) gitleaks による漏洩検査（staged）。gitleaks が無ければ止める   bypass: SKIP_GITLEAKS=1
 #  2) 秘密の値そのものの照合                                       bypass: SKIP_SECRET_VALUE_CHECK=1
 # 新しい clone では: cp scripts/git-hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
@@ -11,7 +11,7 @@ if [ "${SKIP_GITLEAKS:-}" != "1" ]; then
     echo "❌ gitleaks が秘密らしい値を検出しました。commit を中止します。"; exit 1
   fi
 fi
-# --- 秘密の値そのものの照合（2026-11-08・rikkama-platform 05/159）------------------
+# --- 秘密の値そのものの照合（2026-11-08）------------------
 # gitleaks は形で探すので、接頭辞の無い本物の値を見逃す。手元の秘密の置き場所（各 .env・本番の .env の退避・
 # ~/.aws/credentials 等）の値そのものと、commit する内容を照合する。本体は開発機の ~/.claude/hooks/secret_values.py。
 # bypass: SKIP_SECRET_VALUE_CHECK=1
