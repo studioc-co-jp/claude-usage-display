@@ -29,6 +29,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .render import clock
+
 METRIC_WINDOW = timedelta(minutes=15)   # 少なくともこの範囲の平均を読む（続けて超えた回数を数えるため、必要なら広げる）
 # これより古い値しかなければ「届いていない」（period が長いときは 3 周期）。CloudWatch に値が載るまでの遅れは、ふだん
 # 2 分ほどだが、サーバーが正常でも 5 分を超えることがあり、5 分だと画面全体が赤になった（11-11〜12-24 に 18 回。どれも
@@ -415,7 +417,7 @@ def assess(status: ServerStatus, config: MonitorConfig, now: datetime) -> Assess
             alerting_metrics.add(spec.label)
     if status.monitor is not None:
         if (status.monitor_at or now) - status.monitor.updated_at > config.state_stale:
-            stopped.append(f"監視が止まっています（{status.monitor.updated_at.astimezone(JST):%H:%M} から）")
+            stopped.append(f"監視が止まっています（{clock(status.monitor.updated_at, now)} から）")
         others = []
         for incident in status.monitor.incidents:
             if config.acknowledges(incident):
@@ -512,6 +514,9 @@ class AwsReader:
             raise FetchError(unreadable, type(e).__name__) from e
 
     def _values(self, cloudwatch, now: datetime) -> tuple[tuple[MetricValue, ...], tuple[CounterValue, ...]]:
+        # 区間は StartTime（分に切り下げ）から区切られる（2026-12-25 に実測）。終わりも分にそろえ、始まったばかりの区間の
+        # 途中の値が、いちばん新しい点にならないようにする（5 分間の合計や平均が、数十秒分だけの値になる）
+        now = now.replace(second=0, microsecond=0)
         metrics = []
         for spec in self.config.metrics:
             response = cloudwatch.get_metric_statistics(

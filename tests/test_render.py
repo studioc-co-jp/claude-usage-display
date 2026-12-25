@@ -63,7 +63,7 @@ class AsOfTest(unittest.TestCase):
 
 class SeverityTest(unittest.TestCase):
     def test_thresholds(self):
-        self.assertEqual(severity_color(79.9), ACCENT)
+        self.assertEqual(severity_color(79.4), ACCENT)
         self.assertEqual(severity_color(80), WARNING)
         self.assertEqual(severity_color(90), CRITICAL)
 

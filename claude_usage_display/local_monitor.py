@@ -23,7 +23,7 @@
 - メモリの逼迫を見出しに出すのは、段階 4（危険）か、段階 2（警告）でスワップの読み書きが続いているときだけ
   （``SWAP_ACTIVE``。2026-10-25 ユーザーが決めた）。32 GB の Mac で普段の作業をすると段階 2 は毎日出て
   （10-21〜24 に 1 日 3〜15 回）、そのたびに重くなっていたわけではなく、見出しの注意に慣れてしまうため。
-  段階 2 だけのときはリングの黄色（macOS のアクティビティモニタの黄色と同じ判定）に任せる。
+  段階 2 だけのときはリングのオレンジ（macOS のアクティビティモニタの黄色と同じ判定）に任せる。
   読み書きの速さは ``host_statistics64`` の ``swapins`` と ``swapouts`` の、直前の取得からの差から出す。
   2026-12-24 からは、その状態が 5 分続いたときだけ出す（``SWAP_SUSTAINED``）。11-11〜12-23 は 1 日平均 23 回出て、
   約 6 割は 1 分以内に消えていた（ユーザーが決定。``docs/handover.md`` §4-40）
@@ -58,7 +58,7 @@ from .server_monitor import MetricSpec, MetricValue, ServerStatus
 log = logging.getLogger("claude_usage_display")
 
 JST = timezone(timedelta(hours=9))
-# しきい値（2026-10-15 ユーザーが決めた）。メモリは色を逼迫の段階で決めるので、しきい値は使わない
+# しきい値（2026-10-15 ユーザーが決めた）。メモリの色は memory_tint で決め、この 90 は使わない
 SPECS = (MetricSpec("CPU", "local", "cpu", (), 80), MetricSpec("メモリ", "local", "memory", (), 90),
          MetricSpec("ディスク", "local", "disk", (), 90), MetricSpec("SSD", "local", "ssd", (), 90))
 PRESSURE_TINT = {1: "normal", 2: "warning", 4: "critical"}  # kern.memorystatus_vm_pressure_level

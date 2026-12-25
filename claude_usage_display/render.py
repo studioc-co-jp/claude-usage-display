@@ -68,10 +68,15 @@ def font(size: int, weight: int = 3) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size)
 
 
-def as_of(at: datetime, now: datetime | None = None) -> str:
-    """取得に失敗している間に出す、値の時点（「15:22 時点」）。今日でなければ日付も付ける（「12/22 15:22 時点」）。"""
+def clock(at: datetime, now: datetime | None = None) -> str:
+    """「15:22」。今日でなければ日付も付ける（「12/22 15:22」）。"""
     local, today = at.astimezone(JST), (now or datetime.now(JST)).astimezone(JST).date()
-    return ("" if local.date() == today else f"{local.month}/{local.day} ") + f"{local:%H:%M} 時点"
+    return ("" if local.date() == today else f"{local.month}/{local.day} ") + f"{local:%H:%M}"
+
+
+def as_of(at: datetime, now: datetime | None = None) -> str:
+    """取得に失敗している間に出す、値の時点（「15:22 時点」・「12/22 15:22 時点」）。"""
+    return f"{clock(at, now)} 時点"
 
 
 def fit_font(text: str, max_width: float, size: int, weight: int = 3) -> ImageFont.FreeTypeFont:
@@ -82,6 +87,7 @@ def fit_font(text: str, max_width: float, size: int, weight: int = 3) -> ImageFo
 
 
 def severity_color(percent: float) -> tuple[int, int, int]:
+    percent = round(percent)  # 画面の数字と同じ丸め方で決める（「80%」と出ているのに青、とならないように）
     if percent >= CRITICAL_AT:
         return CRITICAL
     if percent >= WARNING_AT:

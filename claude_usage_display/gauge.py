@@ -184,6 +184,7 @@ def rounded(size: int, weight: str = "Semibold") -> ImageFont.FreeTypeFont:
 
 
 def tint(percent: float) -> tuple[int, int, int]:
+    percent = round(percent)  # 画面の数字と同じ丸め方で決める（「80%」と出ているのに青、とならないように）
     if percent >= CRITICAL_AT:
         return RED
     if percent >= WARNING_AT:

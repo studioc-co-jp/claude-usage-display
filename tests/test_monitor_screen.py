@@ -370,6 +370,25 @@ class MonitorScreenTest(unittest.TestCase):
         self.assertEqual(image.getpixel(below_one_line), (255, 255, 255))
 
 
+class RoundedColorTest(unittest.TestCase):
+    def test_the_color_matches_the_number_on_the_screen(self):
+        # 「80」と出ているのに 80% からの色にならなかった（2026-12-25）
+        from claude_usage_display import gauge, render
+
+        cx, cy, radius, width = ms.LANDSCAPE.ring
+        x, y = ms.LANDSCAPE.cells[0]
+        for value, color in ((64.4, ms.BLUE), (64.6, ORANGE), (79.4, ORANGE), (79.6, RED)):
+            st, cfg = status(values=(value, 1, 1, 1)), config()
+            assessment = sm.assess(st, cfg, NOW)
+            self.assertFalse(assessment.red)  # 画面全体の赤は、アラームと同じく丸める前の値で決める
+            image = ms.render(st, assessment, cfg)
+            with self.subTest(value=value):
+                self.assertTrue(near(image.getpixel((round(x + cx), round(y + cy - radius + width / 2))), color))
+        for percent, name, color in ((79.4, "BLUE", "ACCENT"), (79.6, "ORANGE", "WARNING"), (89.6, "RED", "CRITICAL")):
+            self.assertEqual(gauge.tint(percent), getattr(gauge, name))
+            self.assertEqual(render.severity_color(percent), getattr(render, color))
+
+
 class LocalScreenTest(unittest.TestCase):
     """この Mac の状態の画面（local）が使う、下の行の量・色の決め打ち・見出しの文言（2026-10-15）。"""
 

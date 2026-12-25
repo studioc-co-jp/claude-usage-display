@@ -429,7 +429,7 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
             color = WHITE if spec.label in alerting else faint
             track = _mix(WHITE, RED, 0.22)
         else:
-            tint = "normal" if value is None else (metrics[index].tint or warning_tint(value, spec.threshold))
+            tint = "normal" if value is None else (metrics[index].tint or warning_tint(round(value), spec.threshold))  # 色は、画面の数字と同じ丸めた値で決める
             color = {"normal": BLUE, "warning": ORANGE, "critical": RED}[tint]
             track = _mix(SECONDARY if value is None else color, BACKGROUND, DARK_TRACK_MIX)
         shapes.ring(x + ring_x, y + ring_y, radius, ring_width, value, color, track)

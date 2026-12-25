@@ -258,6 +258,8 @@ class AssessTest(unittest.TestCase):
     def test_stopped_monitor_comes_first(self):
         result = sm.assess(status(values=(92, 61, 47, 3), state_age=timedelta(minutes=6)), config(), NOW)
         self.assertEqual(result.alerts[0], "監視が止まっています（11:54 から）")
+        result = sm.assess(status(state_age=timedelta(days=3)), config(), NOW)  # 何日前からかが分かるように
+        self.assertEqual(result.alerts[0], f"監視が止まっています（{(NOW - timedelta(days=3)).astimezone(sm.JST):%-m/%-d %H:%M} から）")
 
     def test_tint(self):
         self.assertEqual([sm.warning_tint(v, 80) for v in (64, 65, 79, 80)], ["normal", "warning", "warning", "critical"])
@@ -336,6 +338,17 @@ class ReaderTest(unittest.TestCase):
                          [("Http5xx", 300, ["Sum"], timedelta(hours=24)), ("PhpFatalError", 300, ["Sum"], timedelta(hours=24))])
         self.assertEqual([c.latest for c in result.counters], [11.0, 11.0])
         self.assertEqual(result.counters[0].alerting, True)  # 5 分間に 11 件（5 件以上）
+
+    def test_the_newest_period_is_always_complete(self):
+        # 区間の途中の値を読むと、直前の 5 分間に 40 件あっても「1 件」になり、赤が出ない
+        cloudwatch, now = mock.Mock(), NOW + timedelta(seconds=52)
+        cloudwatch.get_metric_statistics.return_value = {"Datapoints": []}
+        sm.AwsReader(config())._values(cloudwatch, now)
+        calls = [c.kwargs for c in cloudwatch.get_metric_statistics.call_args_list]
+        self.assertEqual(len(calls), 6)
+        for call in calls:
+            self.assertEqual(call["EndTime"], NOW)
+            self.assertEqual((call["EndTime"] - call["StartTime"]).total_seconds() % call["Period"], 0)
 
     def test_values_and_state_are_kept_apart_when_only_one_of_them_fails(self):
         # 2026-12-25 までは、監視の状態ファイルだけを読めないときも値をすべて捨て、CPU が上がっても赤にならなかった
