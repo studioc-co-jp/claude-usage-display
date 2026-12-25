@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw
 
 from .gauge import (BACKGROUND, BLUE, CARD, DARK_TRACK_MIX, ICON_GAP, ICON_SIZE, LABEL, ORANGE, RED, SECONDARY, _mix,
                     load_mark, paste_mark, rounded)
-from .render import JST, SMALL_WEIGHT, fit_font, font
+from .render import JST, SMALL_WEIGHT, as_of, fit_font, font
 from .server_monitor import Assessment, MonitorConfig, ServerStatus, warning_tint
 
 SCALE = 4
@@ -419,7 +419,8 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     logo = _logo(config.logo)
     title_left = layout.inset + (ICON_SIZE + ICON_GAP if logo else 0)
     same_row = layout.pill[1] < layout.title_baseline
-    stamp = f"{status.fetched_at.astimezone(JST):%H:%M} " + ("時点" if fetch_error else "更新") if status else ""
+    stamp = "" if status is None else (
+        as_of(status.fetched_at) if fetch_error else f"{status.fetched_at.astimezone(JST):%H:%M} 更新")
     stamp_font = font(sized(layout.stamp_size), SMALL_WEIGHT)
     title_right = width / 2 if same_row else width - layout.inset - length(stamp_font, stamp) - TITLE_GAP
     title_font = fit(config.title, title_right - title_left, 15, 6)
@@ -433,7 +434,7 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     if config.large_alerts and not portrait:
         # 赤の間は時刻を出さないので、取得に失敗していると、古い異常だと分からなかった（2026-12-25）
         if red and fetch_error:
-            stale = f"{(assessment.alert_at or status.fetched_at).astimezone(JST):%H:%M} 時点・{fetch_error}"
+            stale = f"{as_of(assessment.alert_at or status.fetched_at)}・{fetch_error}"
         big_text = _alert_text(assessment) if red else (
             fetch_error or (assessment.warnings[0] if assessment and assessment.warnings else None))
     big = bool(big_text)

@@ -705,7 +705,7 @@ class LocalRunnerTest(unittest.TestCase):
                 self.assertIs(runner.fetch(), runner.assessment)
                 self.assertIs(runner.status, status)
                 # 古い値だと分かるように、見出しに出す（2026-12-25）
-                self.assertEqual(runner.error, f"値を読めません（{NOW.astimezone(lm.JST):%H:%M} 時点）")
+                self.assertEqual(runner.error, f"値を読めません（{cli.render.as_of(NOW)}）")
                 runner.display = mock.Mock(width=480, height=320)
                 header = runner._render().crop((0, 0, 480, 40))
                 self.assertTrue(any(near_color(p, (255, 146, 48)) for p in header.get_flattened_data()))

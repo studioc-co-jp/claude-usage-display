@@ -32,7 +32,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .render import (CRITICAL_AT, HEIGHT, JST, SMALL_WEIGHT, WARNING_AT, WEEKDAYS, WIDTH, fit_font, font,
+from .render import (as_of, CRITICAL_AT, HEIGHT, JST, SMALL_WEIGHT, WARNING_AT, WEEKDAYS, WIDTH, fit_font, font,
                      format_remaining, nearest_minute)
 from .usage import Meter, Snapshot
 
@@ -362,7 +362,7 @@ def _header(image: Image.Image, draw: ImageDraw.ImageDraw, layout: Layout, basel
     small = font(pt(stamp_size), SMALL_WEIGHT)
     fetched = f"{snapshot.fetched_at.astimezone(JST):%H:%M}" if snapshot else ""
     if status:
-        when = f"{fetched} 時点" if snapshot else ""
+        when = as_of(snapshot.fetched_at) if snapshot else ""
         draw.text((width - inset, baseline), when, font=small, fill=LABEL, anchor="rs")
         draw.text((badge[0], badge[1] + px(4.5)), "!", font=rounded(pt(CAPTION1), "Bold"), fill=BACKGROUND,
                   anchor="ms")

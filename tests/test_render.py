@@ -14,6 +14,7 @@ from claude_usage_display.render import (
     SURFACE,
     WARNING,
     WIDTH,
+    as_of,
     fit_font,
     font,
     format_reset,
@@ -42,6 +43,14 @@ class FormatResetTest(unittest.TestCase):
     def test_past_and_missing(self):
         self.assertEqual(format_reset(NOW - timedelta(minutes=1), NOW), "リセット済み（次の取得で更新）")
         self.assertEqual(format_reset(None, NOW), "リセット時刻なし")
+
+
+class AsOfTest(unittest.TestCase):
+    def test_the_date_is_added_only_when_it_is_not_today(self):
+        # 3 日前の値も「15:22 時点」と出て、古さが分からなかった（2026-12-25）
+        at = datetime(2026, 12, 31, 6, 22, tzinfo=timezone.utc)  # 日本時間 12/31 15:22
+        for hours, expected in ((8, "15:22 時点"), (9, "12/31 15:22 時点"), (72, "12/31 15:22 時点")):  # 9 時間後は年明け
+            self.assertEqual(as_of(at, at + timedelta(hours=hours)), expected)
 
 
 class SeverityTest(unittest.TestCase):

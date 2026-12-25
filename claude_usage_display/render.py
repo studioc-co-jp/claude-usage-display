@@ -68,6 +68,12 @@ def font(size: int, weight: int = 3) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size)
 
 
+def as_of(at: datetime, now: datetime | None = None) -> str:
+    """取得に失敗している間に出す、値の時点（「15:22 時点」）。今日でなければ日付も付ける（「12/22 15:22 時点」）。"""
+    local, today = at.astimezone(JST), (now or datetime.now(JST)).astimezone(JST).date()
+    return ("" if local.date() == today else f"{local.month}/{local.day} ") + f"{local:%H:%M} 時点"
+
+
 def fit_font(text: str, max_width: float, size: int, weight: int = 3) -> ImageFont.FreeTypeFont:
     """``text`` が ``max_width`` に収まるまで文字を小さくする（``MIN_FONT_SIZE`` で止める）。"""
     while size > MIN_FONT_SIZE and font(size, weight).getlength(text) > max_width:
@@ -159,7 +165,7 @@ def render(snapshot: Snapshot | None, now: datetime, status: str | None = None,
     small = font(14, 3)
     if status:
         # 右に前回の取得時刻、左に理由。理由が長くても右端で切れないよう、収まる大きさまで縮める
-        when = f"{snapshot.fetched_at.astimezone(JST):%H:%M} 時点" if snapshot else ""
+        when = as_of(snapshot.fetched_at, now) if snapshot else ""
         reserved = small.getlength(when) + STATUS_GAP if when else 0
         message = f"! {status}"
         draw.text((MARGIN_X, baseline), message,

@@ -806,7 +806,7 @@ class LocalRunner(MonitorRunner):
                 log.exception("この Mac の値を読めません")
                 self.read_error = True
             # 前回の値を出し続けるので、古い値だと分かるように見出しに出す
-            self.error = "値を読めません" + (f"（{self.status.fetched_at.astimezone(render.JST):%H:%M} 時点）" if self.status else "")
+            self.error = "値を読めません" + (f"（{render.as_of(self.status.fetched_at)}）" if self.status else "")
             return self.assessment
         if self.read_error:
             log.info("この Mac の値を読めるようになりました")
