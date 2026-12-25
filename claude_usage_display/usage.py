@@ -13,6 +13,8 @@ from __future__ import annotations
 import email.utils
 import http.client
 import json
+import math
+import socket
 import subprocess
 import urllib.error
 import urllib.request
@@ -110,7 +112,40 @@ def describe_connection_error(error: BaseException) -> str:
     reason = getattr(error, "reason", None)
     if isinstance(reason, BaseException):  # URLError は、元の例外を reason に持つ
         error = reason
+    if isinstance(error, _AllAddressesFailed):
+        return str(error)
     return f"{type(error).__name__}: {error}"
+
+
+class _AllAddressesFailed(OSError):
+    """どの宛先にもつながらなかった。"""
+
+
+def _connect(address, timeout, source_address=None) -> socket.socket:
+    """``socket.create_connection`` と同じ。つながらないときは、宛先ごとの理由を並べる。
+
+    標準の処理は最後の宛先の理由だけを返す。api.anthropic.com は IPv4 と IPv6 の宛先を持ち、IPv6 の経路が無い Mac では、
+    本当の理由（IPv4）が、必ず出る IPv6 の「No route to host」に隠れていた（2026-12-25。docs/handover.md §4-41）。
+    """
+    try:
+        return socket.create_connection(address, timeout, source_address, all_errors=True)
+    except ExceptionGroup as group:
+        reasons = "、".join(f"{type(e).__name__}: {e}" for e in group.exceptions)
+        raise _AllAddressesFailed(reasons) from group
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+_opener = urllib.request.build_opener(_HTTPSHandler)
 
 
 def fetch_raw(token: str, timeout: float = 15) -> dict:
@@ -124,7 +159,7 @@ def fetch_raw(token: str, timeout: float = 15) -> dict:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener.open(req, timeout=timeout) as resp:
             body = json.load(resp)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -156,7 +191,9 @@ def _parse_time(value) -> datetime | None:
 
 
 def _percent(value) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def _limits(body: dict) -> list[dict]:
@@ -241,4 +278,8 @@ def describe_limits(body: dict) -> tuple[str, ...]:
 
 def fetch_snapshot(model: str = "Fable") -> Snapshot:
     body = fetch_raw(read_access_token())
-    return Snapshot(parse_usage(body, model), datetime.now(timezone.utc), describe_limits(body))
+    try:
+        return Snapshot(parse_usage(body, model), datetime.now(timezone.utc), describe_limits(body))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as e:
+        # 文書化されていない API なので、項目の形が変わっても常駐を落とさず、画面に理由を出す
+        raise UsageError("応答を読めません", detail=type(e).__name__) from e

@@ -33,6 +33,17 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertNotIn("<plist", result.stdout)
 
+    def test_one_shot_options_are_not_registered(self):
+        # 1 回で終わるので、登録すると launchd が 10 秒ごとに起動し直し続け、画面は更新されない（2026-12-25）
+        example = str(ROOT / "monitor.example.toml")
+        for options in (["--monitor", "--config", example, "--incidents"],
+                        ["--monitor", "--config", example, "--preview", "x.png"], ["--local", "--preview", "x.png"]):
+            with self.subTest(options=options):
+                result = self.install(*options)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("常駐に登録できません", result.stderr)
+                self.assertNotIn("<plist", result.stdout)
+
     def test_missing_logo_stops_before_registering(self):
         # 常駐は画像が無くても止まらない（2026-11-15）ので、パスの書き間違いは登録の前に止める
         result = self.install("--local", "--logo", "/nonexistent/logo.png")

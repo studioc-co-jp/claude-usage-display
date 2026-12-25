@@ -19,7 +19,7 @@ import ctypes
 import logging
 from functools import lru_cache
 
-POLL_SECONDS = 5  # 席を離れたかを確かめる間隔。操作が戻ってから点くまで、最長でこの秒数かかる
+POLL_SECONDS = 1  # 席を離れたかを確かめる間隔。操作が戻ってから点くまで、最長でこの秒数かかる（直接読む形にして 5 秒から縮めた）
 DEFAULT_AWAY_MINUTES = 10
 
 log = logging.getLogger("claude_usage_display")

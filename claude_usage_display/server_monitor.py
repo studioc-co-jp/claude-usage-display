@@ -25,7 +25,7 @@ import json
 import re
 import subprocess
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -48,13 +48,15 @@ class ConfigError(Exception):
 class FetchError(Exception):
     """取得に失敗した。``message`` は画面に出す短い日本語。``detail`` はログにだけ残す補足（例外の種類の名前だけ。
 
-    AWS の例外の文言には、バケット名を含む URL が入るため残さない）。
+    AWS の例外の文言には、バケット名を含む URL が入るため残さない）。``status`` は、値と監視の状態の片方だけを読めた
+    ときの状態（読めなかった方は前回のまま）。
     """
 
-    def __init__(self, message: str, detail: str | None = None):
+    def __init__(self, message: str, detail: str | None = None, status: "ServerStatus | None" = None):
         super().__init__(message)
         self.message = message
         self.detail = detail
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,7 @@ class ServerStatus:
     monitor: MonitorState | None
     fetched_at: datetime
     counters: tuple[CounterValue, ...] = ()
+    monitor_at: datetime | None = None  # 監視の状態を最後に読めた時刻（値と別の時刻のときだけ入れる）
 
 
 @dataclass(frozen=True)
@@ -356,15 +359,18 @@ def over_streak(datapoints: list[dict], threshold: float, period: int) -> int:
 
 def parse_state(document: dict, updated_at: datetime) -> MonitorState:
     """監視の状態ファイルから、障害中の監視を取り出す（``_`` で始まる項目は監視ではない）。"""
+    if not isinstance(document, dict):
+        raise ValueError("監視の状態ファイルがオブジェクトではありません")
     incidents = []
     for key, entry in document.items():
         if key.startswith("_") or not isinstance(entry, dict) or not entry.get("alerting"):
             continue
         kind, _, name = key.partition(":")
-        since = entry.get("since")
-        incidents.append(Incident(kind, name or kind, str(entry.get("reason", "")),
-                                  datetime.fromtimestamp(since, timezone.utc) if isinstance(since, (int, float)) else None,
-                                  str(entry.get("name", ""))))
+        try:
+            since = datetime.fromtimestamp(entry["since"], timezone.utc)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):  # 無いか、時刻として読めない
+            since = None
+        incidents.append(Incident(kind, name or kind, str(entry.get("reason", "")), since, str(entry.get("name", ""))))
     incidents.sort(key=lambda i: (i.since or updated_at, i.kind, i.name))
     return MonitorState(tuple(incidents), updated_at)
 
@@ -403,7 +409,7 @@ def assess(status: ServerStatus, config: MonitorConfig, now: datetime) -> Assess
                 over.append(f"{spec.label} {metric.value:.0f}%（しきい値 {spec.threshold:g}%）")
             alerting_metrics.add(spec.label)
     if status.monitor is not None:
-        if now - status.monitor.updated_at > config.state_stale:
+        if (status.monitor_at or now) - status.monitor.updated_at > config.state_stale:
             stopped.append(f"監視が止まっています（{status.monitor.updated_at.astimezone(JST):%H:%M} から）")
         others = []
         for incident in status.monitor.incidents:
@@ -465,6 +471,7 @@ class AwsReader:
     def __init__(self, config: MonitorConfig):
         self.config = config
         self._clients = None
+        self._last: ServerStatus | None = None  # 片方だけ読めたときに、もう片方へ使う前回の状態
 
     def _connect(self):
         if self._clients is None:
@@ -478,33 +485,12 @@ class AwsReader:
             self._clients = (session.client("cloudwatch", config=options), session.client("s3", config=options))
         return self._clients
 
-    def fetch(self, now: datetime | None = None) -> ServerStatus:
+    def _request(self, action, unreadable: str):
+        """AWS を呼ぶ処理を実行し、例外を画面に出す短い文言の FetchError にする。"""
         from botocore.exceptions import BotoCoreError, ClientError
 
-        now = now or datetime.now(timezone.utc)
-        cloudwatch, s3 = self._connect()
         try:
-            metrics = []
-            for spec in self.config.metrics:
-                response = cloudwatch.get_metric_statistics(
-                    Namespace=spec.namespace, MetricName=spec.name,
-                    Dimensions=[{"Name": k, "Value": v} for k, v in spec.dimensions],
-                    StartTime=now - spec.window, EndTime=now, Period=spec.period, Statistics=["Average"])
-                points = response.get("Datapoints", [])
-                value, at = latest(points)
-                metrics.append(MetricValue(spec, value, at, over_streak(points, spec.threshold, spec.period)))
-            counters = []
-            for spec in self.config.counters:  # 5 分ごと × 24 時間 = 288 点（1 回で取れる 1,440 点の内）
-                response = cloudwatch.get_metric_statistics(
-                    Namespace=spec.namespace, MetricName=spec.name,
-                    Dimensions=[{"Name": k, "Value": v} for k, v in spec.dimensions],
-                    StartTime=now - timedelta(hours=COUNTER_HOURS), EndTime=now, Period=COUNTER_PERIOD,
-                    Statistics=["Sum"])
-                counters.append(counter_value(spec, response.get("Datapoints", []), now))
-            monitor = None
-            if self.config.state_bucket and self.config.state_key:
-                obj = s3.get_object(Bucket=self.config.state_bucket, Key=self.config.state_key)
-                monitor = parse_state(json.loads(obj["Body"].read()), obj["LastModified"])
+            return action()
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
             if code in ("AccessDenied", "AccessDeniedException", "InvalidClientTokenId",
@@ -514,6 +500,56 @@ class AwsReader:
             raise FetchError(f"取得に失敗しました（{code or 'AWS'}）") from e
         except (BotoCoreError, OSError) as e:
             raise FetchError("通信できません", type(e).__name__) from e
-        except ValueError as e:
-            raise FetchError("監視の状態を読めません") from e
-        return ServerStatus(tuple(metrics), monitor, now, tuple(counters))
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise FetchError(unreadable, type(e).__name__) from e
+
+    def _values(self, cloudwatch, now: datetime) -> tuple[tuple[MetricValue, ...], tuple[CounterValue, ...]]:
+        metrics = []
+        for spec in self.config.metrics:
+            response = cloudwatch.get_metric_statistics(
+                Namespace=spec.namespace, MetricName=spec.name,
+                Dimensions=[{"Name": k, "Value": v} for k, v in spec.dimensions],
+                StartTime=now - spec.window, EndTime=now, Period=spec.period, Statistics=["Average"])
+            points = response.get("Datapoints", [])
+            value, at = latest(points)
+            metrics.append(MetricValue(spec, value, at, over_streak(points, spec.threshold, spec.period)))
+        counters = []
+        for spec in self.config.counters:  # 5 分ごと × 24 時間 = 288 点（1 回で取れる 1,440 点の内）
+            response = cloudwatch.get_metric_statistics(
+                Namespace=spec.namespace, MetricName=spec.name,
+                Dimensions=[{"Name": k, "Value": v} for k, v in spec.dimensions],
+                StartTime=now - timedelta(hours=COUNTER_HOURS), EndTime=now, Period=COUNTER_PERIOD,
+                Statistics=["Sum"])
+            counters.append(counter_value(spec, response.get("Datapoints", []), now))
+        return tuple(metrics), tuple(counters)
+
+    def _state(self, s3) -> MonitorState | None:
+        if not (self.config.state_bucket and self.config.state_key):
+            return None
+        obj = s3.get_object(Bucket=self.config.state_bucket, Key=self.config.state_key)
+        return parse_state(json.loads(obj["Body"].read()), obj["LastModified"])
+
+    def fetch(self, now: datetime | None = None) -> ServerStatus:
+        """値と監視の状態を読む。片方だけ読めたときは、それを ``FetchError.status`` に入れて投げる。
+
+        2026-12-25 までは、監視の状態ファイルだけを読めないときも値をすべて捨て、CPU などが上がっても赤にならなかった。
+        """
+        now = now or datetime.now(timezone.utc)
+        cloudwatch, s3 = self._connect()
+        last = self._last
+        try:
+            metrics, counters = self._request(lambda: self._values(cloudwatch, now), "値を読めません")
+        except FetchError as e:
+            if last is None or e.message == "通信できません":  # 通信が切れていれば、監視の状態も読めない
+                raise
+            monitor = self._request(lambda: self._state(s3), "監視の状態を読めません")
+            self._last = replace(last, monitor=monitor, monitor_at=now)
+            raise FetchError(e.message, e.detail, self._last) from e
+        try:
+            monitor = self._request(lambda: self._state(s3), "監視の状態を読めません")
+        except FetchError as e:
+            self._last = ServerStatus(metrics, last.monitor if last else None, now, counters,
+                                      (last.monitor_at or last.fetched_at) if last else None)
+            raise FetchError(e.message, e.detail, self._last) from e
+        self._last = ServerStatus(metrics, monitor, now, counters)
+        return self._last

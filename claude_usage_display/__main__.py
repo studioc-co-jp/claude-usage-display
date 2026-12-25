@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import re
 import signal
 import sys
 import threading
@@ -47,6 +48,7 @@ log = logging.getLogger("claude_usage_display")
 
 DEVICE_RETRY_SECONDS = 10
 RETRY_SECONDS = 5  # 利用枠の取得で通信に失敗したとき、1 度だけすぐに取り直すまでの秒数
+TRANSIENT_INTERVAL = 30  # 取り直しても通信できない間の、取得の間隔（秒）。2 分待つと、戻った後も「通信できません」が残る
 DEVICE_IDS ="・".join([f"{TURZX_VID:04x}:{pid:04x}" for pid in TURZX_MODELS] + [f"{VID:04x}:{PID:04x}"])
 
 DEFAULT_THEME = "gauge"
@@ -276,6 +278,10 @@ def _with_detail(error: UsageError | FetchError) -> str:
     return f"{error.message}（{error.detail}）" if error.detail else error.message
 
 
+class _Stopping(BaseException):
+    """取得の途中で終了の合図を受けた（取得の処理の ``except Exception`` に捕まらないよう、BaseException にする）。"""
+
+
 class _Resident:
     """3 つの常駐の共通部分: ディスプレイの接続と操作の失敗の扱い、席を離れている間の消灯（焼き付き対策）。"""
 
@@ -284,6 +290,9 @@ class _Resident:
         self.last_frame: bytes | None = None
         self.waiting_logged = False
         self.open_error: str | None = None
+        self.send_error: str | None = None
+        self.failures = 0  # ディスプレイへの操作が続けて失敗した回数
+        self.interruptible = False  # 終了の合図で、いまの処理を打ち切ってよいか（取得の間だけ）
         self.presence = Presence(getattr(self.args, "away_minutes", 0))
         self.blanked = False
 
@@ -304,8 +313,10 @@ class _Resident:
             return False
         try:
             display.initialize(self.args.brightness)
-        except Exception:  # noqa: BLE001
-            log.exception("ディスプレイの初期化に失敗しました")
+        except Exception as e:  # noqa: BLE001
+            if repr(e) != self.open_error:
+                log.exception("ディスプレイの初期化に失敗しました")
+                self.open_error = repr(e)
             self._close(display)
             return False
         log.info("ディスプレイに接続しました")
@@ -324,18 +335,49 @@ class _Resident:
             pass
 
     def _operate(self, action) -> bool:
-        """ディスプレイへの操作。失敗したら閉じて、接続を待つ状態に戻す。"""
+        """ディスプレイへの操作。失敗したら閉じて、接続を待つ状態に戻す。
+
+        1 度の失敗ではすぐに接続し直す。接続はできるのに操作だけが失敗し続けるときは、間を空け、同じ失敗は 1 度だけ
+        記録する（空けないと、接続と失敗を休みなく繰り返す）。
+        """
         try:
             action()
+            self.failures, self.send_error = 0, None
             return True
         except Exception as e:  # noqa: BLE001
+            self.failures += 1
             if is_disconnected(e):  # 抜いただけなので、トレースバックは残さない
                 log.warning("ディスプレイが外れました。接続を待ちます")
-            else:
+            elif repr(e) != self.send_error:
                 log.exception("送信に失敗しました。接続し直します")
+                self.send_error = repr(e)
             self._close(self.display)
             self.display = None
+            if self.failures > 1:
+                self.stop.wait(DEVICE_RETRY_SECONDS)
             return False
+
+    def request_stop(self, signum, _frame) -> None:
+        """SIGTERM・SIGINT を受けたとき。
+
+        送信中に止めるとパネルの同期が崩れるため、ふだんは合図だけ立てる。取得の間はすぐに打ち切る（通信が切れていると
+        数十秒かかり、launchd の待ち時間の 20 秒を超えると強制終了され、画面を消せない）。
+        """
+        log.info("終了の合図を受けました（%s）", signal.Signals(signum).name)
+        self.stop.set()
+        if self.interruptible:
+            self.interruptible = False
+            raise _Stopping
+
+    def _interruptibly(self, action) -> None:
+        """取得など、途中で止めてよい処理を実行する。終了の合図を受けたら打ち切る。"""
+        try:
+            self.interruptible = True
+            action()
+        except _Stopping:
+            pass
+        finally:
+            self.interruptible = False
 
     def _blank(self) -> bool:
         if self.blanked:
@@ -411,11 +453,6 @@ class Runner(_Resident):
         self.next_gemini = 0.0
         self._setup_display()
 
-    def request_stop(self, signum, _frame) -> None:
-        # 送信中に止めるとパネルの同期が崩れるため、ここでは合図だけ立てる
-        log.info("終了の合図を受けました（%s）", signal.Signals(signum).name)
-        self.stop.set()
-
     def _fetch_if_due(self) -> None:
         now = time.monotonic()
         if now < self.next_fetch:
@@ -438,7 +475,8 @@ class Runner(_Resident):
                 log.info("通信できないため %d 秒後に取り直します（%s）", RETRY_SECONDS, e.detail)
                 self.next_fetch = time.monotonic() + RETRY_SECONDS
                 return
-            wait = max(self.args.interval, e.retry_after or 0)
+            wait = (min(self.args.interval, TRANSIENT_INTERVAL) if e.transient
+                    else max(self.args.interval, e.retry_after or 0))
             if self.failed_since is None:
                 self.failed_since = datetime.now(render.JST)
             if e.rate_limited:  # 原因を絞り込めるよう、429 は続いても毎回、待ち時間とともに記録する
@@ -512,8 +550,10 @@ class Runner(_Resident):
                 continue
             if not self._unblank("操作が戻った"):
                 continue
-            self._fetch_if_due()
-            self._fetch_gemini_if_due()
+            self._interruptibly(self._fetch_if_due)
+            self._interruptibly(self._fetch_gemini_if_due)
+            if self.stop.is_set():
+                break
             image = self._draw((self.display.width, self.display.height))
             frame = image.tobytes()
             if frame != self.last_frame:
@@ -569,10 +609,6 @@ class MonitorRunner(_Resident):
         self._watch_logo()
         self._setup_display()
 
-    def request_stop(self, signum, _frame) -> None:
-        log.info("終了の合図を受けました（%s）", signal.Signals(signum).name)
-        self.stop.set()
-
     def _watch_logo(self) -> None:
         """ロゴの画像が無くなったときと戻ったときに、ログに残す。
 
@@ -596,6 +632,8 @@ class MonitorRunner(_Resident):
             if e.message != self.error:
                 log.warning("取得に失敗しました: %s", _with_detail(e))
             self.error = e.message
+            if e.status is not None:  # 値と監視の状態の、片方だけは読めた
+                self.status = e.status
         # 取得に失敗している間は、最後に取れた時点で判定する（この Mac の通信が切れただけで、値が古くなったことを
         # 「値が届いていません」「監視が止まっています」の赤にしないため。見出しにオレンジで失敗の理由を出す。
         # 2026-12-24 ユーザーが決定。docs/handover.md §4-40）
@@ -618,13 +656,18 @@ class MonitorRunner(_Resident):
             self.acknowledged = acknowledged
         return assessment
 
+    def _update(self) -> None:
+        self.assessment = self.fetch()
+
     def loop(self) -> int:
         while not self.stop.is_set():
             if self.display is None and not self._connect():
                 self.stop.wait(DEVICE_RETRY_SECONDS)
                 continue
             if time.monotonic() >= self.next_fetch:
-                self.assessment = self.fetch()
+                self._interruptibly(self._update)
+                if self.stop.is_set():
+                    break
                 self._watch_logo()
                 self.next_fetch = time.monotonic() + self.args.interval
             red = self.assessment is not None and self.assessment.red
@@ -675,22 +718,26 @@ class LocalRunner(MonitorRunner):
             if not self.read_error:
                 log.exception("この Mac の値を読めません")
                 self.read_error = True
+            # 前回の値を出し続けるので、古い値だと分かるように見出しに出す
+            self.error = "値を読めません" + (f"（{self.status.fetched_at.astimezone(render.JST):%H:%M} 時点）" if self.status else "")
             return self.assessment
         if self.read_error:
             log.info("この Mac の値を読めるようになりました")
             self.read_error = False
+        self.error = None
         self.status, self.note = reading.status, reading.note
         swap_step = round(reading.swap / local_monitor.GIB * 2) / 2  # 0.5 GB 刻みで変わったときだけ残す
         if reading.pressure != self.pressure or swap_step != self.swap_step:
             log.info("メモリの逼迫の段階 %d、スワップ %.1f GB", reading.pressure, reading.swap / local_monitor.GIB)
             self.pressure, self.swap_step = reading.pressure, swap_step
-        if reading.warnings != self.warnings:
+        # スワップの量などの数字だけが変わったときは残さない（逼迫が続くと、毎分 1 行ずつ増えた。2026-12-25）
+        if [re.sub(r"[\d.]+", "", w) for w in reading.warnings] != [re.sub(r"[\d.]+", "", w) for w in self.warnings]:
             log.info("見出しの注意: %s", " / ".join(reading.warnings) or "なし")
-            self.warnings = reading.warnings
+        self.warnings = reading.warnings
         return Assessment((), reading.warnings, frozenset())
 
     def _render(self) -> Image.Image:
-        return monitor_screen.render(self.status, self.assessment, self.config, note=self.note)
+        return monitor_screen.render(self.status, self.assessment, self.config, self.error, note=self.note)
 
 
 def _local_config(args) -> MonitorConfig:

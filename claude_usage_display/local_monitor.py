@@ -23,14 +23,16 @@
   読み書きの速さは ``host_statistics64`` の ``swapins`` と ``swapouts`` の、直前の取得からの差から出す。
   2026-12-24 からは、その状態が 5 分続いたときだけ出す（``SWAP_SUSTAINED``）。11-11〜12-23 は 1 日平均 23 回出て、
   約 6 割は 1 分以内に消えていた（ユーザーが決定。``docs/handover.md`` §4-40）
-- 最後のバックアップの時刻は、Time Machine の設定ファイル（``SnapshotDates``）から読む。launchd から起動すると
-  フルディスクアクセスが無いため読めないので、そのときはバックアップ先のディスクのスナップショットの名前
+- 最後のバックアップの時刻は、バックアップ先のディスクのスナップショットの名前
   （``diskutil apfs listSnapshots`` の ``com.apple.TimeMachine.2026-10-16-062646.backup``。この Mac の時刻）から読む。
+  読めなければ Time Machine の設定ファイル（``SnapshotDates``）から読む（launchd からはフルディスクアクセスが無く読めない）。
   バックアップ先は ``tmutil destinationinfo -X`` の MountPoint。どちらも launchd から読めることを 2026-10-16 に確かめた
   （``tmutil latestbackup`` はフルディスクアクセスが要る）。成功したバックアップだけがバックアップ先に残る。
   読み直すのは 5 分ごとと、バックアップが終わったときだけ（コマンドを 3 つ起動するため）
 - バックアップ先が 2 台あるとき、片方だけが外れるかロックされても、もう片方の時刻が出続けて気付けなかった。
-  直接つなぐバックアップ先が 1 台でも使えなければ、名前つきで見出しに出す（2026-12-24 ユーザーが決定）
+  直接つなぐバックアップ先が 1 台でも使えなければ、名前つきで見出しに出す（2026-12-24 ユーザーが決定）。
+  つながっていても 1 台だけ失敗し続けることがあるので、3 日バックアップが無い先も出す（``DESTINATION_STALE``。
+  2026-12-25 ユーザーが決定。Time Machine は 2 台を交互に使い、1 台の間隔は最長 52 時間だった。docs/handover.md §4-41）
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from xml.parsers.expat import ExpatError
 
 from .server_monitor import MetricSpec, MetricValue, ServerStatus
 
@@ -60,10 +63,13 @@ BACKUP_STALE = timedelta(hours=36)  # 毎日のバックアップが 1 回抜け
 SMART_INTERVAL = 600  # 内蔵 SSD の SMART を読み直す間隔（秒）
 TM_PLIST = "/Library/Preferences/com.apple.TimeMachine.plist"
 GIB = 2 ** 30
+# plist を読めないときの例外。途中で切れた XML は InvalidFileException ではなく ExpatError になる
+PLIST_ERRORS = (plistlib.InvalidFileException, ExpatError, ValueError)
 # 段階 2 の注意を出すスワップの読み書きの速さ（バイト/秒。直前の取得からの平均）。この Mac の起動後 7 日間の
 # 平均は約 44 KB/秒（2026-10-25 の vm_stat）で、その約 20 倍。段階 2 でも読み書きが 0 のときは重くならなかった
 SWAP_ACTIVE = 2 ** 20
 SWAP_SUSTAINED = 300  # 段階 2 の注意は、その読み書きがこの秒数続いたら出す（サーバーの CPU の警報の「5 分」と同じ）
+DESTINATION_STALE = timedelta(days=3)  # バックアップ先の 1 台だけがこれより古いときも、名前つきで注意を出す
 BACKUP_INTERVAL = 300  # 最後のバックアップの時刻を読み直す間隔（秒）
 
 
@@ -86,6 +92,7 @@ class Sample:
     backup_running: bool = False
     backup_percent: float | None = None  # 0〜1
     swap_busy_seconds: float = 0  # 段階 2 以上で、スワップの読み書きが SWAP_ACTIVE 以上の状態が続いている秒数
+    backup_times: tuple[tuple[str, datetime], ...] = ()  # バックアップ先ごとの（名前, 最後のバックアップの時刻）
     backup_missing: tuple[tuple[str, bool], ...] = ()  # つながっていないバックアップ先の（名前, ロックされているか）
 
 
@@ -159,6 +166,9 @@ def build(sample: Sample, now: datetime) -> LocalReading:
     if sample.last_backup is not None or sample.backup_running:  # 時刻も読めないときは、上の注意にまとめる
         warnings += [f"{name} が{'ロックされています' if locked else 'つながっていません'}"
                      for name, locked in sample.backup_missing]
+    if not backup_warning:  # どの先も古いときは、上の注意にまとめる
+        warnings += [f"{name} のバックアップが {(now - at).days} 日ありません"
+                     for name, at in sample.backup_times if now - at > DESTINATION_STALE]
     return LocalReading(ServerStatus(metrics, None, now), note, tuple(warnings), sample.pressure, sample.swap)
 
 
@@ -340,7 +350,7 @@ def parse_destinations(data: bytes) -> list[tuple[str, str | None]]:
     """
     try:
         found = plistlib.loads(data).get("Destinations", [])
-    except (plistlib.InvalidFileException, ValueError):
+    except PLIST_ERRORS:
         return []
     return [(d.get("Name", "バックアップ先"), d.get("MountPoint")) for d in found if d.get("Kind") == "Local"]
 
@@ -353,29 +363,32 @@ def parse_backup_snapshots(text: str) -> datetime | None:
     return datetime.strptime(max(stamps), "%Y-%m-%d-%H%M%S").astimezone(timezone.utc)
 
 
-def last_backup(mounts: list[str]) -> datetime | None:
-    """最後のバックアップの時刻。``mounts`` は、つながっているバックアップ先。"""
+def backup_times(mounts: dict[str, str]) -> dict[str, datetime]:
+    """つながっているバックアップ先（名前 → マウント先）ごとの、最後のバックアップの時刻。読めないものは入れない。"""
+    found = {}
+    for name, mount in mounts.items():
+        stamp = parse_backup_snapshots(_run(["/usr/sbin/diskutil", "apfs", "listSnapshots", mount], timeout=30) or "")
+        if stamp:
+            found[name] = stamp
+    return found
+
+
+def recorded_backup() -> datetime | None:
+    """Time Machine の設定ファイルにある最後のバックアップの時刻。launchd から起動すると、フルディスクアクセスが無いので読めない。"""
     try:
         with open(TM_PLIST, "rb") as f:
             data = plistlib.load(f)
-        dates = [d for destination in data.get("Destinations", []) for d in destination.get("SnapshotDates", [])]
-        if dates:
-            return max(dates).replace(tzinfo=timezone.utc)  # plistlib の日時は UTC（タイムゾーン無し）
-    except (OSError, plistlib.InvalidFileException):
-        pass  # launchd から起動すると、フルディスクアクセスが無いので読めない
-    found = []
-    for mount in mounts:
-        stamp = parse_backup_snapshots(_run(["/usr/sbin/diskutil", "apfs", "listSnapshots", mount], timeout=30) or "")
-        if stamp:
-            found.append(stamp)
-    return max(found) if found else None
+    except (OSError, *PLIST_ERRORS):
+        return None
+    dates = [d for destination in data.get("Destinations", []) for d in destination.get("SnapshotDates", [])]
+    return max(dates).replace(tzinfo=timezone.utc) if dates else None  # plistlib の日時は UTC（タイムゾーン無し）
 
 
 def parse_locked_volumes(data: bytes) -> set[str]:
     """``diskutil apfs list -plist`` の、ロックされたバックアップ用のボリューム（Roles が Backup）の名前。"""
     try:
         containers = plistlib.loads(data).get("Containers", [])
-    except (plistlib.InvalidFileException, ValueError):
+    except PLIST_ERRORS:
         return set()
     return {v.get("Name", "") for c in containers for v in c.get("Volumes", [])
             if v.get("Locked") and "Backup" in v.get("Roles", [])}
@@ -387,7 +400,7 @@ def backup_progress() -> tuple[bool, float | None]:
         return False, None
     try:
         data = plistlib.loads(text.encode())
-    except plistlib.InvalidFileException:
+    except PLIST_ERRORS:
         return False, None
     if not data.get("Running"):
         return False, None
@@ -404,7 +417,7 @@ def machine_name() -> str:
     text = _run(["system_profiler", "SPHardwareDataType", "-xml"], timeout=30)
     try:
         return plistlib.loads(text.encode())[0]["_items"][0]["machine_name"]
-    except (AttributeError, IndexError, KeyError, TypeError, plistlib.InvalidFileException):
+    except (AttributeError, IndexError, KeyError, TypeError, *PLIST_ERRORS):
         return "Mac"
 
 
@@ -419,6 +432,7 @@ class LocalReader:
         self.previous_swap: tuple[float, int] | None = None
         self.swap_busy_since: float | None = None
         self.last_backup: datetime | None = None
+        self.backup_times: dict[str, datetime] = {}
         self.backup_missing: tuple[tuple[str, bool], ...] = ()
         self.backup_read_at = float("-inf")
         self.backup_running = False
@@ -436,7 +450,7 @@ class LocalReader:
         text = _run(["diskutil", "info", "-plist", "/"])
         try:
             store = plistlib.loads(text.encode())["APFSPhysicalStores"][0]["APFSPhysicalStore"]
-        except (AttributeError, IndexError, KeyError, TypeError, plistlib.InvalidFileException):
+        except (AttributeError, IndexError, KeyError, TypeError, *PLIST_ERRORS):
             return None
         match = re.match(r"disk\d+", store)
         return match.group(0) if match else None
@@ -446,7 +460,7 @@ class LocalReader:
             text = _run(["diskutil", "info", "-plist", self.smart_disk])
             try:
                 self.smart = plistlib.loads(text.encode()).get("SMARTStatus")
-            except (AttributeError, plistlib.InvalidFileException):
+            except (AttributeError, *PLIST_ERRORS):
                 self.smart = None
             self.smart_read_at = time.monotonic()
         return self.smart
@@ -467,7 +481,8 @@ class LocalReader:
                                       ) if missing else set()
         self.backup_missing = tuple((name, name in locked) for name in missing)
         if not running:  # バックアップ中は、時刻を画面に出さない
-            self.last_backup = last_backup([mount for _, mount in destinations if mount])
+            self.backup_times = backup_times({name: mount for name, mount in destinations if mount})
+            self.last_backup = max(self.backup_times.values(), default=None) or recorded_backup()
 
     def _thermal(self) -> int | None:
         state = ctypes.c_uint64()
@@ -500,7 +515,7 @@ class LocalReader:
                       disk=volume("/"), ssd=volume(self.ssd_path), thermal=self._thermal(), smart=self._smart(),
                       last_backup=self.last_backup, backup_running=running, backup_percent=percent,
                       swap_busy_seconds=0 if self.swap_busy_since is None else now - self.swap_busy_since,
-                      backup_missing=self.backup_missing)
+                      backup_missing=self.backup_missing, backup_times=tuple(self.backup_times.items()))
 
     def fetch(self, now: datetime | None = None) -> LocalReading:
         sample = self.sample()

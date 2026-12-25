@@ -517,6 +517,22 @@ class HiddenTitleTest(unittest.TestCase):
         gap_top, gap_bottom = min(text_rows) - min(pill_rows), max(pill_rows) - max(text_rows)
         self.assertLessEqual(abs(gap_top - gap_bottom), 1, (gap_top, gap_bottom))
 
+    def test_red_header_tells_when_the_values_are_old(self):
+        # 赤の間は右上の時刻を出さないので、取得に失敗していても画像が 1 ピクセルも変わらなかった（2026-12-25）
+        cfg = replace(config(), large_alerts=True)
+        alert = status(values=(92, 61, 47, 3))
+        assessment = sm.assess(alert, cfg, NOW)
+        for size in ((480, 320), (1280, 720)):
+            layout = ms.layout_for(size, False)
+            self.assertNotEqual(ms.render(alert, assessment, cfg, layout=layout).tobytes(),
+                                ms.render(alert, assessment, cfg, "通信できません", layout=layout).tobytes())
+        text = ms._alert_text(assessment, "14:05 時点・通信できません")
+        lines, f = ms._big_lines(text, self.WIDTH, 6)
+        self.assertEqual(lines, ["CPU 92%（80% 以上が 5 分）", "14:05 時点・通信できません"])
+        self.assertTrue(all(f.getlength(line) <= self.WIDTH for line in lines))
+        lines, f = ms._big_lines("あ" * 60 + "\n14:05 時点・通信できません", self.WIDTH, 6)
+        self.assertTrue(lines[0].endswith("…") and f.getlength(lines[0]) <= self.WIDTH)
+
     def test_text_that_cannot_be_split_is_cut_with_an_ellipsis(self):
         lines, f = ms._big_lines("あ" * 60, self.WIDTH, SMALL_WEIGHT)
         self.assertEqual(len(lines), 2)

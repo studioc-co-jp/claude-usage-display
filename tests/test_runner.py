@@ -1,8 +1,12 @@
 import argparse
 import errno
 import io
+import os
+import signal
+import time
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest import mock
 
 from PIL import Image
@@ -179,7 +183,7 @@ class RunnerTest(unittest.TestCase):
                 runner._fetch_if_due()
                 seen.append((runner.status, runner.next_fetch))
         self.assertEqual(seen, [(None, 5.5), (None, 126.0),  # 1 度目は出さず、5 秒後に取り直して戻った
-                                (None, 1005.5), ("通信できません", 1126.5), ("通信できません", 2120.5)])  # 続けば出す
+                                (None, 1005.5), ("通信できません", 1036.5), ("通信できません", 2030.5)])  # 続けば出し、30 秒ごとに試す
         messages = [r.getMessage() for r in logs.records]
         self.assertEqual(messages.count("通信できないため 5 秒後に取り直します（ConnectionResetError: x）"), 2)
         self.assertEqual(messages.count("取得に失敗しました: 通信できません（ConnectionResetError: x）"), 1)
@@ -399,6 +403,56 @@ class MonitorRunnerTest(unittest.TestCase):
             self.assertTrue(runner.fetch().red)
             self.assertTrue(runner.fetch().red)
 
+    def test_operations_that_keep_failing_are_spaced_out_and_logged_once(self):
+        # 接続はできるのに送信だけが失敗し続けると、休みなく接続し直し、毎回トレースバックを残した（2026-12-25）
+        from tests.test_server_monitor import status
+
+        display = mock.Mock(width=480, height=320)
+        display.show.side_effect = RuntimeError("応答がありません")
+        runner = self.make_runner(lambda: status())
+        waits = []
+        runner.stop.wait = lambda seconds=None: (waits.append(seconds), len(waits) >= 4 and runner.stop.set())[0]
+        with mock.patch.object(cli, "open_display", return_value=display), self.assertLogs(cli.log, "INFO") as logs:
+            runner.loop()
+        self.assertEqual(waits, [cli.DEVICE_RETRY_SECONDS] * 4)
+        self.assertEqual(display.show.call_count, 5)  # 1 度目の失敗だけは、すぐに接続し直す
+        self.assertEqual(len([r for r in logs.records if r.levelname == "ERROR"]), 1)
+
+    def test_a_stop_signal_interrupts_a_fetch_and_blanks_the_screen(self):
+        # 通信が切れていると取得に数十秒かかり、launchd に強制終了されて画面を消せなかった（2026-12-25）
+        display = mock.Mock(width=480, height=320)
+        after = []
+
+        def slow():
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)
+            after.append("打ち切られていない")
+
+        runner = self.make_runner(slow)
+        previous = signal.signal(signal.SIGTERM, runner.request_stop)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        with mock.patch.object(cli, "open_display", return_value=display), self.assertLogs(cli.log, "INFO"):
+            self.assertEqual(runner.loop(), 0)
+        self.assertEqual(after, [])
+        display.blank.assert_called_once_with()
+        display.close.assert_called_once_with()
+
+    def test_a_stop_signal_does_not_interrupt_sending(self):
+        runner = self.make_runner([])
+        with self.assertLogs(cli.log, "INFO"):
+            runner.request_stop(signal.SIGTERM, None)  # 例外を出さず、合図だけ立てる
+        self.assertTrue(runner.stop.is_set())
+
+    def test_every_resident_listens_to_the_stop_signals(self):
+        example = str(Path(cli.__file__).resolve().parent.parent / "monitor.example.toml")
+        for name, argv in (("Runner", ["run"]), ("MonitorRunner", ["monitor", "--config", example]), ("LocalRunner", ["local"])):
+            with self.subTest(name=name), mock.patch.object(cli, name) as runner, \
+                    mock.patch.object(cli.signal, "signal") as register:
+                runner.return_value.loop.return_value = 0
+                self.assertEqual(cli.main(argv), 0)
+                self.assertEqual([c.args for c in register.call_args_list],
+                                 [(signal.SIGTERM, runner.return_value.request_stop), (signal.SIGINT, runner.return_value.request_stop)])
+
     def test_a_display_that_fails_to_initialize_is_closed(self):
         display = mock.Mock()
         display.initialize.side_effect = RuntimeError("応答がありません")
@@ -498,7 +552,13 @@ class LocalRunnerTest(unittest.TestCase):
             for _ in range(2):  # 読めない間は、前回の判定と値をそのまま使う
                 self.assertIs(runner.fetch(), runner.assessment)
                 self.assertIs(runner.status, status)
+                # 古い値だと分かるように、見出しに出す（2026-12-25）
+                self.assertEqual(runner.error, f"値を読めません（{NOW.astimezone(lm.JST):%H:%M} 時点）")
+                runner.display = mock.Mock(width=480, height=320)
+                header = runner._render().crop((0, 0, 480, 40))
+                self.assertTrue(any(near_color(p, (255, 146, 48)) for p in header.get_flattened_data()))
             runner.fetch()
+            self.assertIsNone(runner.error)
         messages = [r.getMessage() for r in logs.records]
         self.assertEqual(messages.count("この Mac の値を読めません"), 1)
         self.assertIn("この Mac の値を読めるようになりました", messages)

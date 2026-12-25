@@ -295,8 +295,20 @@ def _big_lines(text: str, width: float, weight: int, k: float = 1.0):
     2 行にするときは、区切りのよい位置（「名前: 理由」・「…　ほか N 件」・「件数（名前 ほか）」）を、この順に探し、
     見つかった位置で収まる最も大きい大きさを使う。区切りが無ければ、1 行のまま収まる最も大きい大きさ（BIG_SMALL →
     BIG_MIN）を使う。それでも収まらなければ、字数で折り返し、2 行目は「…」で切る。
-    ``width`` は画面のピクセル、大きさは 3.5 インチの値を ``k`` 倍して使う。
+    ``width`` は画面のピクセル、大きさは 3.5 インチの値を ``k`` 倍して使う。改行を含む文言は、そこで 2 行に分け、
+    収まらない行は「…」で切る。
     """
+    if "\n" in text:
+        parts = text.split("\n", 1)
+        for size in range(BIG_SMALL, BIG_MIN - 1, -1):
+            small = font(_scaled(size, k), weight)
+            if all(small.getlength(p) <= width for p in parts):
+                break
+        for index, part in enumerate(parts):
+            while small.getlength(part) > width:
+                part = part.removesuffix("…")[:-1] + "…"
+            parts[index] = part
+        return parts, small
     big = font(_scaled(BIG_SIZE, k), weight)
     if big.getlength(text) <= width:
         return [text], big
@@ -344,9 +356,10 @@ def _centered_baselines(lines: list[str], f, top: float, bottom: float, k: float
     return [first + BIG_STEP * i for i in range(len(lines))]
 
 
-def _alert_text(assessment: Assessment) -> str:
+def _alert_text(assessment: Assessment, stale: str | None = None) -> str:
+    """赤の帯の文言。取得に失敗している間は、いつの時点の異常かと失敗の理由（``stale``）を添える。"""
     rest = len(assessment.alerts) - 1
-    return assessment.alerts[0] + (f"　ほか {rest} 件" if rest else "")
+    return assessment.alerts[0] + (f"　ほか {rest} 件" if rest else "") + (f"\n{stale}" if stale else "")
 
 
 def render(status: ServerStatus | None, assessment: Assessment | None, config: MonitorConfig,
@@ -404,7 +417,9 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     # 異常が無いときは、ロゴ・名前・時刻を出し、点と短い文言のまま
     big_text = None
     if config.large_alerts and not portrait:
-        big_text = _alert_text(assessment) if red else (
+        # 赤の間は時刻を出さないので、取得に失敗していると、古い異常だと分からなかった（2026-12-25）
+        stale = f"{status.fetched_at.astimezone(JST):%H:%M} 時点・{fetch_error}" if red and fetch_error else None
+        big_text = _alert_text(assessment, stale) if red else (
             fetch_error or (assessment.warnings[0] if assessment and assessment.warnings else None))
     big = bool(big_text)
     if big:

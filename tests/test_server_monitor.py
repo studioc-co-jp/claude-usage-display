@@ -335,6 +335,47 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual([c.latest for c in result.counters], [11.0, 11.0])
         self.assertEqual(result.counters[0].alerting, True)  # 5 分間に 11 件（5 件以上）
 
+    def test_values_and_state_are_kept_apart_when_only_one_of_them_fails(self):
+        # 2026-12-25 までは、監視の状態ファイルだけを読めないときも値をすべて捨て、CPU が上がっても赤にならなかった
+        from botocore.exceptions import ClientError
+
+        def points(value, at):
+            return {"Datapoints": [{"Timestamp": at - timedelta(minutes=m), "Average": value, "Sum": 0.0} for m in range(15)]}
+
+        gone = ClientError({"Error": {"Code": "NoSuchKey", "Message": "no"}}, "GetObject")
+        cloudwatch, s3 = mock.Mock(), mock.Mock()
+        body = lambda at: {"Body": io.BytesIO(b"{}"), "LastModified": at}
+        reader = sm.AwsReader(config(state_bucket="bucket", state_key="state/status.json"))
+        later = NOW + timedelta(minutes=30)
+        with mock.patch.object(reader, "_connect", return_value=(cloudwatch, s3)):
+            cloudwatch.get_metric_statistics.return_value = points(20.0, NOW)
+            s3.get_object.return_value = body(NOW)
+            reader.fetch(NOW)
+            for failure in ({"side_effect": gone}, {"side_effect": None, "return_value": {"Body": io.BytesIO(b"[]"), "LastModified": later}}):
+                s3.get_object.configure_mock(**failure)
+                cloudwatch.get_metric_statistics.return_value = points(95.0, later)
+                with self.subTest(failure=str(failure)), self.assertRaises(sm.FetchError) as raised:
+                    reader.fetch(later)
+                assessment = sm.assess(raised.exception.status, config(), later)
+                self.assertTrue(any("CPU 95%" in a for a in assessment.alerts), assessment.alerts)
+                self.assertFalse(any("監視が止まって" in a for a in assessment.alerts))  # 読めていないだけ
+            # 値だけを読めないとき: 監視の状態は新しくなり、値は前回のまま
+            s3.get_object.configure_mock(side_effect=None, return_value={
+                "Body": io.BytesIO(b'{"http:top": {"alerting": true, "reason": "HTTP 503"}}'), "LastModified": later})
+            cloudwatch.get_metric_statistics.side_effect = ClientError({"Error": {"Code": "Throttling"}}, "x")
+            with self.assertRaises(sm.FetchError) as raised:
+                reader.fetch(later)
+            status = raised.exception.status
+            self.assertEqual((status.fetched_at, status.monitor_at, len(status.monitor.incidents)), (later, later, 1))
+            self.assertTrue(sm.assess(status, config(), status.fetched_at).red)
+
+    def test_unexpected_state_files_do_not_stop_the_resident(self):
+        for document in ([], "x", None, 3):
+            with self.subTest(document=document), self.assertRaises(ValueError):
+                sm.parse_state(document, NOW)
+        state = sm.parse_state({"http:a": {"alerting": True, "since": 1e18}, "http:b": {"alerting": True, "since": "x"}}, NOW)
+        self.assertEqual([i.since for i in state.incidents], [None, None])
+
     def test_key_is_read_once_and_again_after_aws_refuses_it(self):
         # 毎分読むと、Mac が重いときに読めず「Keychain に鍵がありません」と出た（2026-12-24）
         from botocore.exceptions import ClientError

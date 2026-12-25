@@ -177,12 +177,40 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(lm.parse_backup_snapshots(snapshots), datetime(2026, 10, 16, 6, 26, 46).astimezone(timezone.utc))
         self.assertIsNone(lm.parse_backup_snapshots("No snapshots for disk5s1\n"))
 
+    def test_one_destination_that_stopped_being_backed_up(self):
+        # 2 台ともつながっていても、片方だけ失敗し続けることがある（2026-12-25）
+        def warnings(hours, **k):
+            return lm.build(sample(last_backup=NOW - timedelta(hours=2), backup_times=(
+                ("backup", NOW - timedelta(hours=2)), ("backup2", NOW - timedelta(hours=hours))), **k), NOW).warnings
+
+        self.assertEqual(warnings(52), ())  # 正常なときの最長
+        self.assertEqual(warnings(72), ())
+        self.assertEqual(warnings(73), ("backup2 のバックアップが 3 日ありません",))
+        self.assertEqual(warnings(200, backup_running=True), ("backup2 のバックアップが 8 日ありません",))
+        old = NOW - timedelta(days=5)
+        both = lm.build(sample(last_backup=old, backup_times=(("backup", old), ("backup2", old))), NOW).warnings
+        self.assertEqual(len(both), 1)  # 2 台とも古いときは、まとめて 1 つ
+
+    def test_times_are_read_for_each_destination(self):
+        names = {"/Volumes/backup": "com.apple.TimeMachine.2026-12-25-053007.backup", "/Volumes/backup2": ""}
+        with mock.patch.object(lm, "_run", side_effect=lambda c, timeout=10: names[c[-1]]):
+            times = lm.backup_times({"backup": "/Volumes/backup", "backup2": "/Volumes/backup2"})
+        self.assertEqual(list(times), ["backup"])
+
     def test_locked_backup_volume(self):
         volumes = [{"Name": "Data", "Locked": True, "Roles": ["Data"]}, {"Name": "SSD", "Locked": True, "Roles": []},
                    {"Name": "backup", "Locked": False, "Roles": ["Backup"]},
                    {"Name": "backup2", "Locked": True, "Roles": ["Backup"]}]
         self.assertEqual(lm.parse_locked_volumes(plistlib.dumps({"Containers": [{"Volumes": volumes}]})), {"backup2"})
         self.assertEqual(lm.parse_locked_volumes(b""), set())  # コマンドが失敗したとき
+
+    def test_a_plist_cut_off_midway_is_unreadable_not_a_crash(self):
+        # 途中で切れた XML は InvalidFileException ではなく ExpatError になる（2026-12-25）
+        cut = plistlib.dumps({"Destinations": [{"Name": "backup"}], "Running": True})[:-40]
+        self.assertEqual(lm.parse_destinations(cut), [])
+        self.assertEqual(lm.parse_locked_volumes(cut), set())
+        with mock.patch.object(lm, "_run", return_value=cut.decode()):
+            self.assertEqual(lm.backup_progress(), (False, None))
 
     def test_volumes(self):
         total, free = lm.volume("/")
@@ -209,17 +237,19 @@ class BackupReadingTest(unittest.TestCase):
 
     def setUp(self):
         self.reader = lm.LocalReader.__new__(lm.LocalReader)
-        self.reader.last_backup, self.reader.backup_missing = None, ()
+        self.reader.last_backup, self.reader.backup_missing, self.reader.backup_times = None, (), {}
         self.reader.backup_read_at, self.reader.backup_running = float("-inf"), False
 
     def read_at(self, clock, running, last=NOW, info=destinations("backup", "backup2"), listing=None):
         """（時刻を読んだ回数, 起動したコマンドの数）。"""
-        with mock.patch.object(lm, "last_backup", return_value=last) as read, \
+        times = {} if last is None else {"backup": last}
+        with mock.patch.object(lm, "backup_times", return_value=times) as read, \
+                mock.patch.object(lm, "recorded_backup", return_value=None), \
                 mock.patch.object(lm, "_run", side_effect=lambda c, timeout=10: info if "tmutil" in c[0] else listing) as run, \
                 mock.patch.object(lm.time, "monotonic", return_value=clock):
             self.reader._backup(running)
         if read.called:
-            self.mounts = read.call_args.args[0]
+            self.mounts = list(read.call_args.args[0].values())
         return read.call_count, run.call_count
 
     def test_interval_and_the_end_of_a_backup(self):

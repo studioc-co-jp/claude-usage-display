@@ -107,7 +107,7 @@ class RateLimitTest(unittest.TestCase):
         for name, value in headers.items():
             message[name] = value
         error = urllib.error.HTTPError(usage.USAGE_URL, 429, "Too Many Requests", message, None)
-        with mock.patch.object(usage.urllib.request, "urlopen", side_effect=error), \
+        with mock.patch.object(usage._opener, "open", side_effect=error), \
                 self.assertRaises(usage.UsageError) as raised:
             usage.fetch_raw("token-value")
         return raised.exception
@@ -146,9 +146,32 @@ class ConnectionTest(unittest.TestCase):
         self.assertIn("IncompleteRead", raised.exception.detail)
         self.assertNotIn("SECRET-TOKEN", raised.exception.detail)
 
+    def test_every_address_is_listed_when_none_connects(self):
+        # 標準の処理は最後の宛先（経路の無い IPv6）の理由だけを返し、本当の理由が分からなかった（2026-12-25）
+        failed = ExceptionGroup("x", [TimeoutError("timed out"), OSError(65, "No route to host")])
+        with mock.patch.object(usage.socket, "create_connection", side_effect=failed), \
+                self.assertRaises(usage.UsageError) as raised:
+            usage.fetch_raw("SECRET-TOKEN", timeout=1)
+        self.assertEqual(raised.exception.detail, "TimeoutError: timed out、OSError: [Errno 65] No route to host")
+        self.assertTrue(raised.exception.transient)
+
+    def test_an_unexpected_shape_is_an_error_message_not_a_crash(self):
+        for body in ({"limits": [{"kind": "weekly_scoped", "scope": "Fable"}]},
+                     {"limits": [{"kind": "weekly_scoped", "scope": {"model": ["Fable"]}}]}):
+            with self.subTest(body=body), mock.patch.object(usage, "read_access_token", return_value="x"), \
+                    mock.patch.object(usage, "fetch_raw", return_value=body), \
+                    self.assertRaises(usage.UsageError) as raised:
+                usage.fetch_snapshot()
+            self.assertEqual(raised.exception.message, "応答を読めません")
+
+    def test_percent_must_be_a_finite_number(self):
+        for value in (float("nan"), float("inf"), "5", True, None):
+            self.assertIsNone(usage._percent(value))
+        self.assertEqual(usage._percent(47), 47.0)
+
     def test_the_reason_is_taken_out_of_urlerror(self):
         error = usage.urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer"))
-        with mock.patch.object(usage.urllib.request, "urlopen", side_effect=error), \
+        with mock.patch.object(usage._opener, "open", side_effect=error), \
                 self.assertRaises(usage.UsageError) as raised:
             usage.fetch_raw("x")
         self.assertTrue(raised.exception.detail.startswith("ConnectionResetError: "))

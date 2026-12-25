@@ -70,9 +70,20 @@ def check_monitor(args):
     return check_logo(config.logo)
 
 
-cli.cmd_run = lambda args: 0
-cli.cmd_monitor = check_monitor
-cli.cmd_local = lambda args: check_logo(args.logo)
+def resident(check):
+    # --preview などは 1 回で終わるので、登録すると launchd が 10 秒ごとに起動し直し続ける
+    def command(args):
+        once = [f"--{name}" for name in ("preview", "incidents", "demo") if getattr(args, name, None)]
+        if once:
+            print(f"{'・'.join(once)} は常駐に登録できません（1 回で終わるため）", file=sys.stderr)
+            return 1
+        return check(args)
+    return command
+
+
+cli.cmd_run = resident(lambda args: 0)
+cli.cmd_monitor = resident(check_monitor)
+cli.cmd_local = resident(lambda args: check_logo(args.logo))
 try:
     code = cli.main(sys.argv[1:])
 except SystemExit as e:
