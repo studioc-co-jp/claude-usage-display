@@ -361,6 +361,9 @@ def volume(path: str) -> tuple[int, int] | None:
             cf.CFRelease(number)
             values.append(out.value)
         total, free = values
+        if free == 0:  # バックアップ先などのボリュームは、空きがあっても 0 が返る（2026-12-25 に確かめた）
+            stat = os.statvfs(path)
+            free = stat.f_bavail * stat.f_frsize
         return (total, free) if total > 0 else None
     finally:
         cf.CFRelease(url)

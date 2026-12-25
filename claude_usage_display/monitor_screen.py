@@ -348,6 +348,30 @@ def _centered_baselines(lines: list[str], f, top: float, bottom: float, k: float
     return [first + BIG_STEP * i for i in range(len(lines))]
 
 
+def _clip(text: str, f, width: float) -> str:
+    """``width``（画面のピクセル）に収まらなければ、末尾を「…」で切る。"""
+    while len(text) > 1 and f.getlength(text) > width:
+        text = text.removesuffix("…")[:-1] + "…"
+    return text
+
+
+def _without_brackets(text: str) -> str:
+    return re.sub(r"（[^）]*）", "", text).strip() or text
+
+
+def _fit_line(text: str, width: float, size: int, weight: int, tail: str = ""):
+    """帯の 1 行に収める（文言, フォント）。いちばん小さい字でも収まらなければ、括弧の中を省き、次に末尾を「…」で切る。
+
+    ``tail``（「　ほか N 件」）は切らない。2026-12-25 までは、収まらない文言が帯の外へはみ出し、赤い地の上の赤い字に
+    なって消えていた。
+    """
+    for candidate in (text, _without_brackets(text)):
+        f = fit_font(candidate + tail, width, size, weight)
+        if f.getlength(candidate + tail) <= width:
+            return candidate + tail, f
+    return _clip(candidate, f, width - f.getlength(tail)) + tail, f
+
+
 def _alert_text(assessment: Assessment) -> str:
     rest = len(assessment.alerts) - 1
     return assessment.alerts[0] + (f"　ほか {rest} 件" if rest else "")
@@ -361,19 +385,14 @@ def _stale_lines(assessment: Assessment, stale: str, width: float, k: float = 1.
     """
     alert, rest = assessment.alerts[0], len(assessment.alerts) - 1
     second = (f"ほか {rest} 件　" if rest else "") + stale
-    short = re.sub(r"（[^）]*）", "", alert).strip() or alert
+    short = _without_brackets(alert)
     for lines in ([_alert_text(assessment), stale], [alert, second], [short, second]):
         for size in range(BIG_SMALL, BIG_MIN - 1, -1):
             small = font(_scaled(size, k), 6)
             if all(small.getlength(line) <= width for line in lines):
                 return lines, small
     small = font(_scaled(BIG_MIN, k), 6)
-    lines = [short, second]
-    for index, line in enumerate(lines):
-        while small.getlength(line) > width:
-            line = line.removesuffix("…")[:-1] + "…"
-        lines[index] = line
-    return lines, small
+    return [_clip(line, small, width) for line in (short, second)], small
 
 
 def render(status: ServerStatus | None, assessment: Assessment | None, config: MonitorConfig,
@@ -424,11 +443,12 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     stamp_font = font(sized(layout.stamp_size), SMALL_WEIGHT)
     title_right = width / 2 if same_row else width - layout.inset - length(stamp_font, stamp) - TITLE_GAP
     title_font = fit(config.title, title_right - title_left, 15, 6)
+    title = _clip(config.title, title_font, (title_right - title_left) * k)  # 長い名前で、帯の幅が無くならないように
     pill = layout.pill
     if same_row:
         # 右も、時刻に日付が付いて長くなったときだけ、時刻の手前まで詰める（帯と文言が日付に重なっていた。2026-12-25）
         stamp_left = width - layout.inset - length(stamp_font, stamp)
-        pill = (max(pill[0], round(title_left + length(title_font, config.title) + TITLE_GAP)), pill[1],
+        pill = (max(pill[0], round(title_left + length(title_font, title) + TITLE_GAP)), pill[1],
                 min(pill[2], int(stamp_left - TITLE_GAP)), pill[3])
     # 異常の文言を大きく出す設定（横置きだけ）: 異常のあるときだけ、見出しのロゴ・名前・右上の時刻を出さず、
     # 見出しの行をまるごと帯と文言に使う（2026-11-02 ユーザーの指示。それまでは名前だけを消していた）。
@@ -471,7 +491,7 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
             message = note if note is not None else ("監視 正常" if status.monitor is not None else None)
         if message:
             dot_space = layout.dot_radius * 2 + 5
-            message_font = fit(message, pill_width - 20, layout.status_size, SMALL_WEIGHT)
+            message, message_font = _fit_line(message, (pill_width - 20) * k, sized(layout.status_size), SMALL_WEIGHT)
             message_left = center - (length(message_font, message) + dot_space) / 2 + dot_space
             shapes.circle(message_left - layout.dot_radius - 5, layout.dot_y, layout.dot_radius,
                           ORANGE if warn else GREEN)
@@ -508,7 +528,7 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     if not big:
         if logo:
             paste_mark(image, logo, *at(layout.inset, layout.title_baseline - LOGO_RISE), sized(ICON_SIZE))
-        draw.text(at(title_left, layout.title_baseline), config.title, font=title_font, fill=ink, anchor="ls")
+        draw.text(at(title_left, layout.title_baseline), title, font=title_font, fill=ink, anchor="ls")
         if stamp:
             draw.text(at(width - layout.inset, layout.title_baseline), stamp, font=stamp_font, fill=ink, anchor="rs")
     if big_lines:
@@ -517,15 +537,16 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
             draw.text(at(center, baseline), text, font=big_font, fill=RED if red else ORANGE, anchor="ms")
     elif two_lines:
         first, second = layout.tall_baselines
-        text = assessment.alerts[0]
-        draw.text(at(center, first), text, font=fit(text, pill_width - 24, layout.alert_size, 6), fill=RED,
-                  anchor="ms")
+        text, alert_font = _fit_line(assessment.alerts[0], (pill_width - 24) * k, sized(layout.alert_size), 6)
+        draw.text(at(center, first), text, font=alert_font, fill=RED, anchor="ms")
         draw.text(at(center, second), f"ほか {len(assessment.alerts) - 1} 件", font=font(sized(15), 6), fill=RED,
                   anchor="ms")
     elif red:
-        text = _alert_text(assessment)
+        rest = len(assessment.alerts) - 1
+        text, alert_font = _fit_line(assessment.alerts[0], (pill_width - 24) * k, sized(layout.alert_size), 6,
+                                     f"　ほか {rest} 件" if rest else "")
         draw.text(at(center, layout.status_baseline - 1 if not portrait else layout.status_baseline + 1), text,
-                  font=fit(text, pill_width - 24, layout.alert_size, 6), fill=RED, anchor="ms")
+                  font=alert_font, fill=RED, anchor="ms")
     elif message:
         draw.text(at(message_left, layout.status_baseline), message, font=message_font,
                   fill=ORANGE if warn else LABEL, anchor="ls")

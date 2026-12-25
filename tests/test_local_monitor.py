@@ -293,6 +293,20 @@ class ParseTest(unittest.TestCase):
         self.assertGreater(free / 1e9, stat.f_bavail * stat.f_frsize / 1e9 - 2)
         self.assertIsNone(lm.volume("/Volumes/claude-usage-display-no-such-volume"))
 
+    def test_a_volume_that_answers_zero_uses_the_plain_free_space(self):
+        # Time Machine のバックアップ先は、空きが 5.2 TB あっても 0 が返り、100% の赤になる（2026-12-25）
+        def answer(number, _, out):
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_int64))[0] = next(values)
+
+        values, cf = iter((8000, 0)), mock.MagicMock()
+        cf.CFNumberGetValue.side_effect = answer
+        cf.CFURLCopyResourcePropertyForKey.side_effect = lambda url, key, out, error: bool(
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p)).__setitem__(0, 1)) or True
+        with mock.patch.object(lm.ctypes, "CDLL", return_value=cf), \
+                mock.patch.object(lm.ctypes.c_void_p, "in_dll", create=True, return_value=ctypes.c_void_p()), \
+                mock.patch.object(lm.os, "statvfs", return_value=mock.Mock(f_bavail=13, f_frsize=400)):
+            self.assertEqual(lm.volume("/"), (8000, 5200))
+
 
 def destinations(*mounted, missing=()):
     found = [{"Name": n, "Kind": "Local", "MountPoint": f"/Volumes/{n}"} for n in mounted]

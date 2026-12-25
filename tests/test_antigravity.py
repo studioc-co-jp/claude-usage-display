@@ -117,6 +117,19 @@ class ReaderTest(unittest.TestCase):
         self.assertTrue(caught.exception.permanent)
         self.assertEqual(len(run.calls), 1)
 
+    def test_an_unexpected_answer_does_not_stop_the_resident(self):
+        for stdout, stderr in (('{"status": "SUCCESS", "command": {"name": "usage", "data": ["x"]}}', ""),
+                               ('{"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": 5}}}', ""),
+                               ("", ag.ERROR_MARK + " 5")):
+            run = lambda args, **kwargs: subprocess.CompletedProcess(  # noqa: E731
+                args, 0, "9.9.9" if "--version" in args else stdout, stderr)
+            with self.subTest(stdout=stdout, stderr=stderr), self.assertRaises(ag.AntigravityError) as caught:
+                ag.AntigravityReader(str(self.agy), self.workdir, run).fetch(NOW)
+            self.assertEqual((caught.exception.message, caught.exception.permanent), ("agy の応答を読めません", False))
+        self.workdir = self.agy / "work"  # 作れないフォルダ
+        with self.assertRaises(ag.AntigravityError):
+            ag.AntigravityReader(str(self.agy), self.workdir, FakeRun()).fetch(NOW)
+
     def test_missing_agy(self):
         with self.assertRaises(ag.AntigravityError) as caught:
             ag.AntigravityReader(str(self.agy) + "-none", self.workdir, FakeRun()).fetch(NOW)

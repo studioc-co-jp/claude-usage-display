@@ -189,14 +189,17 @@ class AntigravityReader:
         path = self._path()
         if not self.checked_version:
             self._check_version(path)
-        self.workdir.mkdir(parents=True, exist_ok=True)
         log_file = self.workdir / "agy.log"
-        log_file.unlink(missing_ok=True)  # 直近の 1 回分だけ残す
         try:
+            self.workdir.mkdir(parents=True, exist_ok=True)
+            log_file.unlink(missing_ok=True)  # 直近の 1 回分だけ残す
             result = self.run([path, *USAGE_ARGS, "--log-file", str(log_file)], capture_output=True, text=True,
                               timeout=TIMEOUT_SECONDS, cwd=self.workdir, env=self._environment())
         except subprocess.TimeoutExpired as e:
             raise AntigravityError("agy が時間内に答えませんでした") from e
         except OSError as e:
             raise AntigravityError(f"agy を起動できません（{type(e).__name__}）") from e
-        return parse_usage(result.stdout or "", result.stderr or "", now or datetime.now(timezone.utc))
+        try:
+            return parse_usage(result.stdout or "", result.stderr or "", now or datetime.now(timezone.utc))
+        except (AttributeError, KeyError, TypeError, ValueError) as e:  # 応答の形が変わっても、常駐を落とさない
+            raise AntigravityError("agy の応答を読めません") from e

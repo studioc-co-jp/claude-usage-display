@@ -499,6 +499,56 @@ class HeaderTest(unittest.TestCase):
                     y = round((layout.pill[1] + layout.pill[3]) / 2 * layout.k)
                     self.assertTrue(near(image.getpixel((int(stamp[0]) - 2, y)), RED))
 
+    def test_long_alerts_and_names_stay_inside_the_band(self):
+        # 帯を時刻の手前まで詰めたら、長い異常が帯の外へはみ出し、赤い地に赤い字で消えた（2026-12-25）
+        original, original_pill = ImageDraw.ImageDraw.text, ms._Shapes.pill
+        long_reason = sm.Incident("http", "top", "HTTP 503（期待 200）", None)
+        endless = sm.Incident("http", "top", "あ" * 200, None)
+        for title, incidents, day, layout in itertools.product(
+                ("example.com", "とても長い名前の見本のサイト" * 4), ((long_reason,), (endless,)), (NOW, NOW - timedelta(days=3)),
+                (ms.LANDSCAPE, ms.LANDSCAPE_LARGE, ms.PORTRAIT)):
+            for values, red in (((92, 61, 47, 3), True), ((23, 61, 47, 3), False)):
+                cfg, spans, pills = config(title=title), [], []
+
+                def text(self, xy, text, font=None, anchor="la", **kwargs):
+                    if xy[1] <= 90 * layout.k and layout is ms.PORTRAIT or xy[1] <= 30 * layout.k:
+                        left = xy[0] - font.getlength(text) * {"l": 0, "m": 0.5, "r": 1}[anchor[0]]
+                        spans.append((left / layout.k, (left + font.getlength(text)) / layout.k, text))
+                    original(self, xy, text, font=font, anchor=anchor, **kwargs)
+
+                def pill(self, box, *args, **kwargs):
+                    pills.append(box)
+                    original_pill(self, box, *args, **kwargs)
+
+                st = status(values=values, incidents=incidents if red else ())
+                error = "通信できません" if red else "とても長い失敗の理由の見本（括弧の中の説明）" * 3
+                with self.subTest(title=title[:8], reason=incidents[0].reason[:8], day=day, layout=layout.size, red=red), \
+                        mock.patch.object(ImageDraw.ImageDraw, "text", text), mock.patch.object(ms._Shapes, "pill", pill), \
+                        mock.patch.object(ms, "as_of", lambda at, now=None: as_of(day, NOW)):
+                    ms.render(st, sm.assess(st, cfg, NOW), cfg, error, layout=layout, portrait=layout is ms.PORTRAIT)
+                    if red:
+                        band = pills[0]
+                        inside = [s for s in spans if s[2].startswith(("トップ", "top", "あ", "CPU", "ほか")) or "件" in s[2]]
+                        self.assertTrue(inside)
+                        self.assertTrue(any("ほか 1 件" in s[2] for s in inside), inside)
+                        for left, right, _ in inside:
+                            self.assertGreaterEqual(left, band[0])
+                            self.assertLessEqual(right, band[2])
+                    if layout is not ms.PORTRAIT:
+                        name, middle, stamp = sorted(spans)
+                        self.assertLess(name[1], middle[0])
+                        self.assertLess(middle[1], stamp[0])
+
+    def test_a_line_that_fits_is_not_shortened(self):
+        text = "トップ HTTP 503（期待 200）"
+        for width, expected in ((300, text + "　ほか 1 件"), (160, "トップ HTTP 503　ほか 1 件"), (110, None)):
+            line, f = ms._fit_line(text, width, 18, 6, "　ほか 1 件")
+            self.assertLessEqual(f.getlength(line), width)
+            if expected:
+                self.assertEqual(line, expected)
+            else:
+                self.assertTrue(line.endswith("…　ほか 1 件"), line)
+
 
 class HiddenTitleTest(unittest.TestCase):
     """異常の文言を大きく出す設定（large_alerts = true）。異常のあるときだけ、見出しの名前を出さず、行いっぱいに出す。"""
