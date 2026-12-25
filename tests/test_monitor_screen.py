@@ -517,6 +517,12 @@ class HiddenTitleTest(unittest.TestCase):
         gap_top, gap_bottom = min(text_rows) - min(pill_rows), max(pill_rows) - max(text_rows)
         self.assertLessEqual(abs(gap_top - gap_bottom), 1, (gap_top, gap_bottom))
 
+    def test_a_broken_logo_file_is_drawn_without_the_logo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logo = Path(directory) / "logo.png"
+            logo.write_bytes(b"\x89PNG")  # 書き込みの途中
+            self.assertIsNone(ms._logo(str(logo)))
+
     def test_red_header_tells_when_the_values_are_old(self):
         # 赤の間は右上の時刻を出さないので、取得に失敗していても画像が 1 ピクセルも変わらなかった（2026-12-25）
         cfg = replace(config(), large_alerts=True)

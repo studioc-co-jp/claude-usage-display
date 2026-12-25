@@ -447,16 +447,38 @@ class Runner(_Resident):
         self.next_fetch = 0.0
         self.failed_since: datetime | None = None  # 取得に失敗し始めた時刻（戻ったときに止まっていた長さを記録する）
         self.retried = False  # 通信の失敗の後、すぐの取り直しを済ませたか（取得が戻るまで 1 度だけ）
-        self.icons = gauge.load_icons(args.icons) if getattr(args, "icons", None) else {}
-        if getattr(args, "icons", None) and not Path(args.icons).is_dir():
-            # 2026-11-08 にアイコンのフォルダが消え、3 日後まで気づかなかった（docs/handover.md §4-35・§4-36）
-            log.warning("アイコンのフォルダがありません（アイコンなしで描きます）: %s", args.icons)
+        self.icons: dict[str, Image.Image] = {}
+        self.icon_files: tuple | None = None  # 読んだときのアイコンのファイル（名前・更新の時刻・大きさ）
+        self.icons_missing = False
+        self._watch_icons()
         # Gemini（Antigravity）の枠。agy の実行に約 6 秒かかるので、Claude とは別の長い間隔で取る
         self.gemini_reader = AntigravityReader(getattr(args, "agy", None)) if getattr(args, "gemini", False) else None
         self.gemini: Snapshot | None = None
         self.gemini_status: str | None = None
         self.next_gemini = 0.0
         self._setup_display()
+
+    def _watch_icons(self) -> None:
+        """アイコンのフォルダの中身が変わったときだけ、読み直す。フォルダが無くなったときと戻ったときは、ログに残す。
+
+        2026-11-08 にアイコンのフォルダが消え、3 日後まで気づかなかった（docs/handover.md §4-35・§4-36）。2026-12-25 までは
+        起動のときだけ読んでいて、戻した後に常駐の起動し直しが要った。
+        """
+        if not getattr(self.args, "icons", None):
+            return
+        try:
+            files = tuple(sorted((p.name, s.st_mtime_ns, s.st_size) for p in Path(self.args.icons).glob("*.png")
+                                 for s in (p.stat(),)))
+        except OSError:  # 調べている間に消えた。次の回に見る
+            return
+        if files != self.icon_files:
+            self.icons, self.icon_files = gauge.load_icons(self.args.icons), files
+        missing = not Path(self.args.icons).is_dir()
+        if missing and not self.icons_missing:
+            log.warning("アイコンのフォルダがありません（アイコンなしで描きます）: %s", self.args.icons)
+        elif not missing and self.icons_missing:
+            log.info("アイコンのフォルダが戻りました: %s", self.args.icons)
+        self.icons_missing = missing
 
     def _fetch_if_due(self) -> None:
         now = time.monotonic()
@@ -559,6 +581,7 @@ class Runner(_Resident):
             self._interruptibly(self._fetch_gemini_if_due)
             if self.stop.is_set():
                 break
+            self._watch_icons()
             image = self._draw((self.display.width, self.display.height))
             frame = image.tobytes()
             if frame != self.last_frame:

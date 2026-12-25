@@ -269,10 +269,13 @@ class _Shapes:
 
 
 def _logo(path: str | None) -> Image.Image | None:
-    """見出しのロゴ。指定が無いか、画像のファイルが無ければ None。"""
+    """見出しのロゴ。指定が無いか、画像のファイルが無いか読めなければ None。"""
     if path is None or not Path(path).is_file():
         return None
-    return _load_logo(path)
+    try:
+        return _load_logo(path)
+    except OSError:  # 書き込みの途中か、画像ではない（常駐は止めない）
+        return None
 
 
 @lru_cache(maxsize=4)

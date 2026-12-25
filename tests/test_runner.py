@@ -507,6 +507,7 @@ class MonitorRunnerTest(unittest.TestCase):
     def test_missing_icon_folder_is_logged_at_start(self):
         with self.assertLogs(cli.log, "WARNING") as logs:
             runner = cli.Runner(make_args(icons="/nonexistent/icons"))
+            runner._watch_icons()  # 無い間は、繰り返し残さない
         self.assertEqual(runner.icons, {})
         self.assertEqual([r.getMessage() for r in logs.records],
                          ["アイコンのフォルダがありません（アイコンなしで描きます）: /nonexistent/icons"])
@@ -521,6 +522,33 @@ class FitToTest(unittest.TestCase):
         fitted = cli.fit_to(Image.new("RGB", (480, 320), (255, 255, 255)), (1280, 720))
         self.assertEqual(fitted.size, (1280, 720))
         self.assertEqual(fitted.getbbox(), (100, 0, 1180, 720))
+
+
+class IconsTest(unittest.TestCase):
+    def test_icons_follow_the_folder_without_a_restart(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory, self.assertLogs(cli.log, "INFO") as logs:
+            folder = Path(directory) / "icons"
+            runner = cli.Runner(make_args(icons=str(folder)))
+            self.assertEqual(runner.icons, {})
+            folder.mkdir()
+            (folder / "claude.png").write_bytes(b"\x89PNG")  # 書き込みの途中
+            runner._watch_icons()
+            self.assertEqual(runner.icons, {})
+            Image.new("RGBA", (40, 40), (255, 255, 255, 255)).save(folder / "claude.png")  # 白一色の見本
+            runner._watch_icons()
+            self.assertEqual(list(runner.icons), ["claude"])
+            with mock.patch.object(cli.gauge, "load_icons") as load:
+                runner._watch_icons()  # 変わっていなければ、読み直さない
+            load.assert_not_called()
+            (folder / "claude.png").unlink()
+            folder.rmdir()
+            runner._watch_icons()
+            self.assertEqual(runner.icons, {})
+        self.assertEqual([m.split(":", 2)[2].split(":")[0] for m in logs.output],
+                         ["アイコンのフォルダがありません（アイコンなしで描きます）", "アイコンのフォルダが戻りました",
+                          "アイコンのフォルダがありません（アイコンなしで描きます）"])
 
 
 class LocalRunnerTest(unittest.TestCase):

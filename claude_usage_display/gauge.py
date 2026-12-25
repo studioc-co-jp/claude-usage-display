@@ -336,7 +336,10 @@ def load_icons(directory: str | Path) -> dict[str, Image.Image]:
     for name in ("claude", "gemini", "reset"):
         path = Path(directory) / f"{name}.png"
         if path.is_file():
-            icons[name] = load_mark(path)
+            try:
+                icons[name] = load_mark(path)
+            except OSError:  # 書き込みの途中か、画像ではない（常駐は止めず、無いものとして描く）
+                continue
     return icons
 
 
