@@ -6,7 +6,7 @@ import signal
 import time
 import unittest
 from dataclasses import replace as cli_replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -15,7 +15,7 @@ from PIL import Image
 from claude_usage_display import __main__ as cli
 from claude_usage_display.turing import Command, encode_command
 from claude_usage_display.turzx_usb import CMD_PNG, CMD_SYNC
-from claude_usage_display.usage import Meter, Snapshot, UsageError
+from claude_usage_display.usage import Meter, Snapshot, UsageError, save_snapshot
 from tests.test_turzx_usb import FakeTransport as FakeTurzxTransport
 from tests.test_turzx_usb import decrypt
 
@@ -522,6 +522,65 @@ class FitToTest(unittest.TestCase):
         fitted = cli.fit_to(Image.new("RGB", (480, 320), (255, 255, 255)), (1280, 720))
         self.assertEqual(fitted.size, (1280, 720))
         self.assertEqual(fitted.getbbox(), (100, 0, 1180, 720))
+
+
+class SavedUsageTest(unittest.TestCase):
+    """起動し直しても、最後に取れた値から始める（2026-12-25 に、429 で画面が空になった）。"""
+
+    def setUp(self):
+        import tempfile
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "cache" / "usage.json"
+        self.now = datetime.now(timezone.utc)
+
+    def saved(self, age, resets=timedelta(hours=3)):
+        meters = (Meter("5時間", None, None), Meter("週次", 47.0, self.now + resets))
+        return Snapshot(meters, self.now - timedelta(seconds=age))
+
+    def runner(self):
+        return cli.Runner(make_args(saved_usage=self.path))
+
+    def test_a_restart_keeps_the_values_and_the_interval(self):
+        with self.assertLogs(cli.log, "INFO"), mock.patch.object(cli, "fetch_snapshot", return_value=self.saved(30)):
+            self.runner()._fetch_if_due()
+            restarted = self.runner()
+        self.assertEqual(restarted.snapshot, self.saved(30))
+        with mock.patch.object(cli, "fetch_snapshot") as fetch:
+            restarted._fetch_if_due()  # 前の取得から 2 分たつまで、取りに行かない
+        fetch.assert_not_called()
+        self.assertAlmostEqual(restarted.next_fetch - time.monotonic(), 90, delta=5)
+
+    def test_values_stay_on_the_screen_when_the_first_fetch_is_refused(self):
+        save_snapshot(self.path, self.saved(600), "Fable")
+        limited = UsageError("取得の間隔を空けています", 0, rate_limited=True)
+        with self.assertLogs(cli.log, "INFO"), mock.patch.object(cli, "fetch_snapshot", side_effect=limited):
+            runner = self.runner()
+            runner._fetch_if_due()
+        self.assertEqual((runner.snapshot, runner.status), (self.saved(600), "取得の間隔を空けています"))
+
+    def test_values_that_can_not_be_trusted_are_not_used(self):
+        for name, value, model in (("古い", self.saved(7 * 3600), "Fable"), ("未来", self.saved(-60), "Fable"),
+                                   ("リセット済み", self.saved(60, timedelta(seconds=-1)), "Fable"),
+                                   ("別のモデル", self.saved(60), "Opus")):
+            save_snapshot(self.path, value, model)
+            with self.subTest(name):
+                self.assertIsNone(self.runner().snapshot)
+        for text in ("", "[]", "{}", '{"model": "Fable", "fetched_at": 3, "meters": [1]}',
+                     '{"model": "Fable", "fetched_at": "2026-12-25T00:00:00", "meters": []}'):
+            self.path.write_text(text)
+            with self.subTest(text):
+                self.assertIsNone(self.runner().snapshot)
+
+    def test_a_folder_that_can_not_be_written_does_not_stop_the_resident(self):
+        self.path.parent.write_text("フォルダではない")
+        with self.assertLogs(cli.log, "WARNING") as logs, \
+                mock.patch.object(cli, "fetch_snapshot", return_value=self.saved(0)):
+            runner = self.runner()
+            runner._fetch_if_due()
+            runner._save()
+        self.assertEqual(len([m for m in logs.output if "保存できません" in m]), 1)
 
 
 class IconsTest(unittest.TestCase):

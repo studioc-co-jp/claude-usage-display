@@ -42,11 +42,12 @@ from .turing import PID, VID, DeviceNotFound, TuringRevA, UsbTransport, is_disco
 from .turzx_usb import MODELS as TURZX_MODELS
 from .turzx_usb import VID as TURZX_VID
 from .turzx_usb import TurzxUsb, TurzxUsbTransport
-from .usage import Meter, Snapshot, UsageError, fetch_snapshot, meter_labels
+from .usage import Meter, Snapshot, UsageError, fetch_snapshot, load_snapshot, meter_labels, save_snapshot
 
 log = logging.getLogger("claude_usage_display")
 
 DEVICE_RETRY_SECONDS = 10
+SAVED_USAGE = Path.home() / "Library/Caches/claude-usage-display/usage.json"  # 最後に取れた利用枠の値（常駐だけが使う）
 RETRY_SECONDS = 5  # 利用枠の取得で通信に失敗したとき、1 度だけすぐに取り直すまでの秒数
 TRANSIENT_INTERVAL = 30  # 取り直しても通信できない間の、取得の間隔（秒）。2 分待つと、戻った後も「通信できません」が残る
 DEVICE_IDS ="・".join([f"{TURZX_VID:04x}:{pid:04x}" for pid in TURZX_MODELS] + [f"{VID:04x}:{PID:04x}"])
@@ -447,6 +448,8 @@ class Runner(_Resident):
         self.next_fetch = 0.0
         self.failed_since: datetime | None = None  # 取得に失敗し始めた時刻（戻ったときに止まっていた長さを記録する）
         self.retried = False  # 通信の失敗の後、すぐの取り直しを済ませたか（取得が戻るまで 1 度だけ）
+        self.saved = getattr(args, "saved_usage", None)
+        self._restore()
         self.icons: dict[str, Image.Image] = {}
         self.icon_files: tuple | None = None  # 読んだときのアイコンのファイル（名前・更新の時刻・大きさ）
         self.icons_missing = False
@@ -457,6 +460,27 @@ class Runner(_Resident):
         self.gemini_status: str | None = None
         self.next_gemini = 0.0
         self._setup_display()
+
+    def _restore(self) -> None:
+        """前回の常駐が最後に取った値から始める。取得の間隔（``interval``）も、その取得から数える。
+
+        2026-12-25 に、起動し直しを 2 分以内に重ねたら最初の取得が HTTP 429 になり、値を持っていないので画面が
+        「取得の間隔を空けています」だけになった。
+        """
+        self.snapshot = load_snapshot(self.saved, self.args.model) if self.saved else None
+        if self.snapshot:
+            age = (datetime.now(timezone.utc) - self.snapshot.fetched_at).total_seconds()
+            self.next_fetch = time.monotonic() + max(0.0, self.args.interval - age)
+            log.info("前回の値から始めます（%s 時点）", f"{self.snapshot.fetched_at.astimezone(render.JST):%H:%M:%S}")
+
+    def _save(self) -> None:
+        if not self.saved:
+            return
+        try:
+            save_snapshot(self.saved, self.snapshot, self.args.model)
+        except OSError as e:  # 保存できなくても、表示は続ける
+            log.warning("利用枠の値を保存できません（%s）", type(e).__name__)
+            self.saved = None  # 2 分ごとに繰り返し残さない
 
     def _watch_icons(self) -> None:
         """アイコンのフォルダの中身が変わったときだけ、読み直す。フォルダが無くなったときと戻ったときは、ログに残す。
@@ -494,6 +518,7 @@ class Runner(_Resident):
             self.retried = False
             self.next_fetch = now + self.args.interval
             self._watch_session(self.snapshot)
+            self._save()
         except UsageError as e:
             if e.transient and not self.retried:
                 # 1 度の失敗では見出しに出さず、すぐに取り直す。11-11〜12-23 の「通信できません」277 回のうち 227 回は、
@@ -858,6 +883,7 @@ def cmd_monitor(args) -> int:
 
 
 def cmd_run(args) -> int:
+    args.saved_usage = SAVED_USAGE
     runner = Runner(args)
     signal.signal(signal.SIGTERM, runner.request_stop)
     signal.signal(signal.SIGINT, runner.request_stop)

@@ -19,7 +19,8 @@ import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 BETA_HEADER = "oauth-2025-04-20"
@@ -27,6 +28,8 @@ KEYCHAIN_SERVICE = "Claude Code-credentials"
 
 # Retry-After がこれより長くても、この秒数で打ち切る（壊れた値で何時間も止まらないため）
 MAX_RETRY_AFTER = 3600
+# 起動のときに、保存してある値を使う古さの上限
+SAVED_LIMIT = timedelta(hours=6)
 
 
 @dataclass(frozen=True)
@@ -283,3 +286,34 @@ def fetch_snapshot(model: str = "Fable") -> Snapshot:
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as e:
         # 文書化されていない API なので、項目の形が変わっても常駐を落とさず、画面に理由を出す
         raise UsageError("応答を読めません", detail=type(e).__name__) from e
+
+
+def save_snapshot(path: str | Path, snapshot: Snapshot, model: str) -> None:
+    """最後に取れた値を保存する（起動し直した直後に取得を断られても、画面を空にしないため）。
+
+    残すのは画面に出す値（枠の名前・使用率・リセットの時刻）と取得の時刻だけ。API の応答やトークンは残さない。
+    """
+    data = {"model": model, "fetched_at": snapshot.fetched_at.isoformat(),
+            "meters": [{"label": m.label, "percent": m.percent,
+                        "resets_at": m.resets_at.isoformat() if m.resets_at else None} for m in snapshot.meters]}
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")  # 書いている途中で止まっても、前の内容を壊さない
+    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def load_snapshot(path: str | Path, model: str, now: datetime | None = None) -> Snapshot | None:
+    """``save_snapshot`` の値を読む。無い・読めない・古い（``SAVED_LIMIT`` を過ぎた）・枠のリセットを過ぎた・別のモデルのものなら
+    None。"""
+    now = now or datetime.now(timezone.utc)
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        meters = tuple(Meter(str(m["label"]), _percent(m["percent"]),
+                             datetime.fromisoformat(m["resets_at"]) if m["resets_at"] else None) for m in data["meters"])
+        fetched_at = datetime.fromisoformat(data["fetched_at"])
+        fresh = (timedelta(0) <= now - fetched_at <= SAVED_LIMIT
+                 and all(m.resets_at is None or m.resets_at > now for m in meters))
+        return Snapshot(meters, fetched_at) if fresh and data["model"] == model and meters else None
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return None
