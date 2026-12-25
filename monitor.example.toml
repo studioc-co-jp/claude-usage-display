@@ -17,7 +17,7 @@ keychain_service = "example-display-reader"
 bucket = "example-monitoring-bucket"
 key = "state/status.json"
 stale_seconds = 300          # これより長く更新されなければ「監視が止まっています」で赤にする
-red_kinds = ["http", "tls"]  # 障害のとき画面を赤にする監視の種類。ほかは見出しにオレンジで件数を出す
+red_kinds = ["http", "tls"]  # 障害のとき画面を赤にする監視の種類。ほかは見出しにオレンジで出す（1 件なら名前と理由、複数なら件数）
 
 # 確認済みの障害（任意）。解決を待つしかない障害を、その障害が続く間だけ画面に出さない。
 # 監視の ID と、障害が始まった時刻（状態ファイルの since。時差を書かなければ日本時間）を書く。成功に戻ってから
