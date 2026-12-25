@@ -607,12 +607,13 @@ class Runner(_Resident):
 
     def _draw(self, size: tuple[int, int]) -> Image.Image:
         now = datetime.now(timezone.utc)
+        snapshot = render.current(self.snapshot, now)
         labels = meter_labels(self.args.model)
         if self.gemini_reader is not None:
-            return gauge.render_with_gemini(self.snapshot, self.gemini, now, self.status, self.gemini_status, labels,
+            return gauge.render_with_gemini(snapshot, render.current(self.gemini, now), now, self.status, self.gemini_status, labels,
                                             GEMINI_LABELS, size=size, icons=self.icons)
         extra = {"icons": self.icons} if self.icons else {}
-        return THEMES[self.args.theme](self.snapshot, now, self.status, labels, size=size, **extra)
+        return THEMES[self.args.theme](snapshot, now, self.status, labels, size=size, **extra)
 
     def _seconds_to_wait(self) -> float:
         now = datetime.now()
@@ -806,8 +807,7 @@ class LocalRunner(MonitorRunner):
             if not self.read_error:
                 log.exception("この Mac の値を読めません")
                 self.read_error = True
-            # 前回の値を出し続けるので、古い値だと分かるように見出しに出す
-            self.error = "値を読めません" + (f"（{render.as_of(self.status.fetched_at)}）" if self.status else "")
+            self.error = "値を読めません"  # 前回の値を出し続ける。いつの値かは、monitor_screen が下に出す
             return self.assessment
         if self.read_error:
             log.info("この Mac の値を読めるようになりました")

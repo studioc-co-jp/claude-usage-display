@@ -16,6 +16,7 @@ from claude_usage_display.render import (
     WARNING,
     WIDTH,
     as_of,
+    current,
     fit_font,
     font,
     format_reset,
@@ -59,6 +60,17 @@ class AsOfTest(unittest.TestCase):
         with mock.patch.object(ImageDraw.ImageDraw, "text", lambda self, xy, text, **kwargs: shown.append(text)):
             render(Snapshot((Meter("週次", 3, NOW),), NOW - timedelta(days=3)), NOW, "通信できません")
         self.assertTrue([text for text in shown if as_of(NOW - timedelta(days=3), NOW) in text], shown)
+
+
+class CurrentTest(unittest.TestCase):
+    def test_a_percentage_is_dropped_once_its_limit_was_reset(self):
+        # 取得に失敗したままリセットを過ぎると、「93%」の赤と「リセット済み」が並んだ（2026-12-25）
+        snapshot = Snapshot((Meter("5時間", 93, NOW), Meter("週次", 41, NOW + timedelta(minutes=1)), Meter("Fable週次", 7, None)),
+                            NOW - timedelta(hours=2))
+        self.assertEqual([m.percent for m in current(snapshot, NOW).meters], [None, 41, 7])
+        self.assertEqual([m.resets_at for m in current(snapshot, NOW).meters], [m.resets_at for m in snapshot.meters])
+        self.assertEqual(current(snapshot, NOW - timedelta(minutes=1)), snapshot)
+        self.assertIsNone(current(None, NOW))
 
 
 class SeverityTest(unittest.TestCase):

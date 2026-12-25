@@ -421,14 +421,19 @@ def assess(status: ServerStatus, config: MonitorConfig, now: datetime, today: da
     if status.monitor is not None:
         if (status.monitor_at or now) - status.monitor.updated_at > config.state_stale:
             stopped.append(f"監視が止まっています（{clock(status.monitor.updated_at, today or now)} から）")
-        others = []
+        others, down = [], []
         for incident in status.monitor.incidents:
             if config.acknowledges(incident):
                 acknowledged.append(f"{incident.key}（{incident.since.astimezone(JST):%m-%d %H:%M} から）")
             elif incident.kind in config.red_kinds:
-                site.append(f"{config.display_name(incident)} {incident.reason}".strip())
+                down.append(incident)
             else:
                 others.append(incident)
+        # サイトの停止を証明書より先に、同じ種類の中では新しい順に出す（2026-12-25 ユーザーが決定）。始まったのが古い順だと、
+        # 証明書の警告の間に起きた停止が「ほか 1 件」に隠れた
+        down.sort(key=lambda i: i.since or status.monitor.updated_at, reverse=True)
+        down.sort(key=lambda i: i.kind == "tls")
+        site += [f"{config.display_name(i)} {i.reason}".strip() for i in down]
         if others:
             # 件数だけでは本物の障害かが分からず、毎回調べないと読めなかった（2026-10-22）。
             # 1 件なら名前と理由、複数なら件数と先頭の名前を出す

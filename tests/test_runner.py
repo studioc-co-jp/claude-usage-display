@@ -32,7 +32,8 @@ def make_args(**overrides):
 
 def snapshot():
     now = datetime.now(timezone.utc)
-    return Snapshot((Meter("5時間", 26, now), Meter("週次", 3, now), Meter("Fable週次", 0, now)), now)
+    later = now + timedelta(hours=1)
+    return Snapshot((Meter("5時間", 26, later), Meter("週次", 3, later), Meter("Fable週次", 0, later)), now)
 
 
 class StopAfterFrames:
@@ -645,6 +646,20 @@ class WatchdogTest(unittest.TestCase):
                     self.assertLess(max(silent), 60)
 
 
+class ResetTest(unittest.TestCase):
+    def test_every_screen_drops_the_percentage_after_the_reset(self):
+        now = datetime.now(timezone.utc)
+        meters = lambda percent: tuple(Meter(n, percent, now - timedelta(hours=1)) for n in ("5時間", "週次", "Fable週次"))  # noqa: E731
+        for theme in cli.THEMES:
+            runner = cli.Runner(make_args(theme=theme))
+            images = []
+            for percent in (93, None):
+                runner.snapshot = Snapshot(meters(percent), now)
+                images.append(runner._draw((480, 320)).tobytes())
+            with self.subTest(theme=theme):
+                self.assertEqual(*images)
+
+
 class IconsTest(unittest.TestCase):
     def test_icons_follow_the_folder_without_a_restart(self):
         import tempfile
@@ -735,7 +750,7 @@ class LocalRunnerTest(unittest.TestCase):
                 self.assertIs(runner.fetch(), runner.assessment)
                 self.assertIs(runner.status, status)
                 # 古い値だと分かるように、見出しに出す（2026-12-25）
-                self.assertEqual(runner.error, f"値を読めません（{cli.render.as_of(NOW)}）")
+                self.assertEqual(runner.error, "値を読めません")
                 runner.display = mock.Mock(width=480, height=320)
                 header = runner._render().crop((0, 0, 480, 40))
                 self.assertTrue(any(near_color(p, (255, 146, 48)) for p in header.get_flattened_data()))

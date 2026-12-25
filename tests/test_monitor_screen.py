@@ -648,6 +648,35 @@ class HiddenTitleTest(unittest.TestCase):
         when.assert_called_with(assessment.alert_at)
         self.assertEqual(lines.call_args.args[1], "12/30 23:58 時点・通信できません")
 
+    def drawn(self, *args, **kwargs):
+        shown, original = [], ImageDraw.ImageDraw.text
+        with mock.patch.object(ImageDraw.ImageDraw, "text",
+                               lambda self, xy, text, **k: (shown.append(text), original(self, xy, text, **k))):
+            ms.render(*args, **kwargs)
+        return shown
+
+    def test_black_header_tells_when_the_values_are_old(self):
+        # 「通信できません」だけでは、下の数字がいつの値か分からなかった（2026-12-25）
+        cfg, st = replace(config(), large_alerts=True), status()
+        for size in ((480, 320), (1280, 720)):
+            shown = self.drawn(st, sm.assess(st, cfg, NOW), cfg, "通信できません", layout=ms.layout_for(size, False))
+            self.assertEqual(shown[:2], ["通信できません", as_of(st.fetched_at)])
+        nothing = replace(st, metrics=())  # 値を 1 度も読めていないときは、時点が無い
+        self.assertEqual(self.drawn(nothing, sm.assess(nothing, cfg, NOW), cfg, "通信できません")[0], "通信できません")
+        self.assertNotIn(as_of(st.fetched_at), self.drawn(nothing, sm.assess(nothing, cfg, NOW), cfg, "通信できません"))
+
+    def test_the_number_of_other_warnings_is_shown(self):
+        warnings = ("メモリ危険　スワップ 9.0 GB", "内蔵 SSD の SMART: Failing", "backup2 がつながっていません")
+        for big in (True, False):
+            cfg = replace(config(), large_alerts=big)
+            for count, expected in ((1, False), (2, True), (3, True)):
+                with self.subTest(big=big, count=count):
+                    shown = " ".join(self.drawn(status(), sm.Assessment((), warnings[:count], frozenset()), cfg))
+                    self.assertEqual(f"ほか {count - 1} 件" in shown, expected, shown)
+        lines, f = ms._big_lines("あ" * 90 + "　ほか 2 件", 416, SMALL_WEIGHT)
+        self.assertTrue(lines[1].endswith("…　ほか 2 件"), lines)
+        self.assertTrue(all(f.getlength(line) <= 416 for line in lines))
+
     def test_lines_of_an_old_alert_keep_the_count_and_the_time(self):
         # 長い異常では、理由の末尾と「ほか N 件」が消えていた（2026-12-25）
         width = 416  # 3.5 インチの帯の、文字を置ける幅（5.2 インチはこれより広い）

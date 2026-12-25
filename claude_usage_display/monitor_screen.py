@@ -320,15 +320,15 @@ def _big_lines(text: str, width: float, weight: int, k: float = 1.0):
         if small.getlength(text) <= width:
             return [text], small
     small = font(_scaled(BIG_MIN, k), weight)
+    text, more, count = text.partition("　ほか ")
+    tail = more + count  # 「ほか N 件」は切らない
     first = ""
     for ch in text:
         if small.getlength(first + ch) > width:
             break
         first += ch
-    rest = text[len(first):]
-    while rest and small.getlength(rest) > width:
-        rest = rest[:-2] + "…"
-    return [first, rest], small
+    rest = _clip(text[len(first):], small, width - small.getlength(tail)) + tail
+    return [first, rest.removeprefix("　")], small
 
 
 BIG_BOX = {1: (3, 41), 2: (2, 54)}  # 大きな異常の文言の帯の上端と下端（行の数ごと。帯の無いオレンジの文言もこの中に置く）
@@ -375,6 +375,23 @@ def _fit_line(text: str, width: float, size: int, weight: int, tail: str = ""):
 def _alert_text(assessment: Assessment) -> str:
     rest = len(assessment.alerts) - 1
     return assessment.alerts[0] + (f"　ほか {rest} 件" if rest else "")
+
+
+def _pair(lines: list[str], width: float, weight: int, k: float = 1.0):
+    """決まった 2 行を、収まる最も大きい大きさ（BIG_SMALL → BIG_MIN）にする。それでも収まらない行は「…」で切る。"""
+    for size in range(BIG_SMALL, BIG_MIN - 1, -1):
+        small = font(_scaled(size, k), weight)
+        if all(small.getlength(line) <= width for line in lines):
+            break
+    return [_clip(line, small, width) for line in lines], small
+
+
+def _warning_text(assessment: Assessment | None) -> str | None:
+    """見出しの注意。2 つ以上あれば、赤の帯と同じく「ほか N 件」を添える（2026-12-25 ユーザーが決定）。"""
+    if assessment is None or not assessment.warnings:
+        return None
+    rest = len(assessment.warnings) - 1
+    return assessment.warnings[0] + (f"　ほか {rest} 件" if rest else "")
 
 
 def _stale_lines(assessment: Assessment, stale: str, width: float, k: float = 1.0):
@@ -459,7 +476,7 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
         if red and fetch_error:
             stale = f"{as_of(assessment.alert_at or status.fetched_at)}・{fetch_error}"
         big_text = _alert_text(assessment) if red else (
-            fetch_error or (assessment.warnings[0] if assessment and assessment.warnings else None))
+            fetch_error or _warning_text(assessment))
     big = bool(big_text)
     if big:
         pill = (layout.inset, pill[1], round(width - layout.inset), pill[3])
@@ -470,7 +487,10 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     message = message_font = message_left = None
     warn = False
     big_lines = big_font = None
-    if stale:
+    if big and fetch_error and not red and any(m.value is not None for m in metrics):
+        # 右上の時刻を出さないので、いつの値かを 2 行目に出す（2026-12-25 ユーザーが決定）
+        big_lines, big_font = _pair([fetch_error, as_of(status.fetched_at)], (pill_width - 24) * k, SMALL_WEIGHT, k)
+    elif stale:
         big_lines, big_font = _stale_lines(assessment, stale, (pill_width - 24) * k, k)
     elif big:
         big_lines, big_font = _big_lines(big_text, (pill_width - 24) * k, 6 if red else SMALL_WEIGHT, k)
@@ -485,7 +505,7 @@ def render(status: ServerStatus | None, assessment: Assessment | None, config: M
     elif red:
         shapes.pill(pill, WHITE)
     else:
-        message = fetch_error or (assessment.warnings[0] if assessment and assessment.warnings else None)
+        message = fetch_error or _warning_text(assessment)
         warn = message is not None
         if message is None and status:
             message = note if note is not None else ("監視 正常" if status.monitor is not None else None)

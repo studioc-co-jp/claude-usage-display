@@ -265,6 +265,15 @@ class AssessTest(unittest.TestCase):
         s = status(state_age=timedelta(hours=1))
         self.assertIn("（10/", sm.assess(s, config(), NOW, NOW + timedelta(days=1)).alerts[0])
 
+    def test_a_new_outage_comes_before_older_troubles(self):
+        # 証明書の警告が続く間に起きた停止が、「ほか 1 件」に隠れた（2026-12-25）
+        ago = lambda **t: NOW - timedelta(**t)  # noqa: E731
+        incidents = (sm.Incident("tls", "cert", "残り 13 日", ago(days=4)), sm.Incident("http", "slow", "応答が遅い", ago(days=2)),
+                     sm.Incident("tls", "cert2", "残り 9 日", ago(minutes=1)), sm.Incident("http", "down", "HTTP 503", ago(minutes=3)))
+        alerts = sm.assess(status(incidents=incidents), config(), NOW).alerts
+        self.assertEqual([a.split()[0] for a in alerts], ["down", "slow", "証明書", "証明書"])
+        self.assertIn("cert2", alerts[2])
+
     def test_tint(self):
         self.assertEqual([sm.warning_tint(v, 80) for v in (64, 65, 79, 80)], ["normal", "warning", "warning", "critical"])
 

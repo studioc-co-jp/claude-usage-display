@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import unicodedata
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
@@ -119,6 +120,17 @@ def nearest_minute(when: datetime) -> datetime:
     同じ 10:00 のリセットが、週次だけ 9:59 と出る。
     """
     return (when + timedelta(seconds=30)).replace(second=0, microsecond=0)
+
+
+def current(snapshot: Snapshot | None, now: datetime) -> Snapshot | None:
+    """リセットの時刻を過ぎた枠の使用率を「--」にする（2026-12-25 ユーザーが決定）。
+
+    取得に失敗したままリセットを過ぎると、前の「93%」が赤のまま残り、下の「リセット済み」と食い違った。
+    """
+    if snapshot is None:
+        return None
+    return replace(snapshot, meters=tuple(
+        replace(m, percent=None) if m.resets_at and nearest_minute(m.resets_at) <= now else m for m in snapshot.meters))
 
 
 def format_reset(resets_at: datetime | None, now: datetime) -> str:
