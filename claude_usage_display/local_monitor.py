@@ -7,9 +7,13 @@
   Mac が固まった件。§4-12）
 - CPU: ``host_processor_info`` の CPU ごとの時間の差から、前回の取得からの平均を出す（1 分ごとに取れば 1 分の
   平均。一瞬の値だと短い山でも赤になるため）。高性能コアと高効率コアは、デバイスツリーの ``cluster-type``（P・E）で分ける
-- メモリ: 使用率は ``100 - kern.memorystatus_level``。リングの色は割合ではなく ``kern.memorystatus_vm_pressure_level``
-  （1 正常・2 警告・4 危険）で決める。macOS（圧縮が有効）の逼迫の判定は、圧縮されずに残るメモリの量で決まり、
-  割合を使っていないため（xnu ``osfmk/vm/vm_pageout.c`` の ``VM_PRESSURE_NORMAL_TO_WARNING``）
+- メモリ: 使用率は、アクティビティモニタの「使用済みメモリ」と同じ、アプリ＋確保＋圧縮（``used_pages``）。2026-12-25 までは
+  ``100 - kern.memorystatus_level`` だったが、アプリのメモリを空けられる分として除いた値で、使用率ではなかった
+  （``docs/handover.md`` §4-42）。下の行に、使用量とスワップの量を出す
+  リングの色は、使用率（80% からオレンジ・90% から赤）と ``kern.memorystatus_vm_pressure_level``
+  （1 正常・2 警告・4 危険）の、重い方で決める（``memory_tint``。2026-12-25 ユーザーが決定）。段階だけで決めると、
+  80% でも青だった。macOS の逼迫の判定は、圧縮されずに残るメモリの量で決まり、使用率を使っていないので、段階も残す
+  （xnu ``osfmk/vm/vm_pageout.c`` の ``VM_PRESSURE_NORMAL_TO_WARNING``）
 - ディスク・SSD: ``kCFURLVolumeAvailableCapacityForImportantUsageKey``（purge で空く見込みの分を含む空き。
   CoreFoundation の ``CFURL.h``）。スナップショットなど自動で空く分まで「使用中」に数えない（自動で空く分を
   使用中に数えると、足りているのに不足に見えるため。2026-12-24 ユーザーが決定）。スナップショットを消した直後は、
@@ -48,13 +52,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from xml.parsers.expat import ExpatError
 
+from .render import CRITICAL_AT, WARNING_AT
 from .server_monitor import MetricSpec, MetricValue, ServerStatus
 
 log = logging.getLogger("claude_usage_display")
 
 JST = timezone(timedelta(hours=9))
 # しきい値（2026-10-15 ユーザーが決めた）。メモリは色を逼迫の段階で決めるので、しきい値は使わない
-SPECS = (MetricSpec("CPU", "local", "cpu", (), 80), MetricSpec("メモリ", "local", "memory", (), 85),
+SPECS = (MetricSpec("CPU", "local", "cpu", (), 80), MetricSpec("メモリ", "local", "memory", (), 90),
          MetricSpec("ディスク", "local", "disk", (), 90), MetricSpec("SSD", "local", "ssd", (), 90))
 PRESSURE_TINT = {1: "normal", 2: "warning", 4: "critical"}  # kern.memorystatus_vm_pressure_level
 # OSThermalNotification.h の macOS の段階（0 Nominal・1 Moderate・2 Heavy・3 Trapping・4 Sleeping）。Heavy から出す
@@ -130,6 +135,14 @@ def backup_line(last: datetime | None, running: bool, percent: float | None, now
     return f"バックアップ {local.month}/{local.day} {clock}", None
 
 
+def memory_tint(percent: float, pressure: int) -> str:
+    """メモリのリングの色。使用率と macOS の逼迫の段階の、重い方。"""
+    shown = round(percent)  # 画面の数字と同じ丸め方にする（「80」と出ているのに青、とならないように）
+    if shown >= CRITICAL_AT or pressure >= 4:
+        return "critical"
+    return "warning" if shown >= WARNING_AT else PRESSURE_TINT.get(pressure, "normal")
+
+
 def build(sample: Sample, now: datetime) -> LocalReading:
     """読んだ値を、画面の 4 つのリングと見出しの行にする。"""
     if sample.performance is not None and sample.efficiency is not None:
@@ -137,7 +150,8 @@ def build(sample: Sample, now: datetime) -> LocalReading:
     else:
         cpu_detail = ()
     total_gib = sample.memory_total / GIB
-    memory_detail = (f"{total_gib * sample.memory / 100:.1f}/{total_gib:.0f} GB",)
+    memory_detail = (f"{total_gib * sample.memory / 100:.1f}/{total_gib:.0f} GB",
+                     f"Swap {sample.swap / GIB:.1f} GB")  # 「スワップ」では画面の右端（480）を越える
 
     def disk_metric(spec, pair, missing):
         if pair is None:
@@ -147,7 +161,7 @@ def build(sample: Sample, now: datetime) -> LocalReading:
 
     metrics = (MetricValue(SPECS[0], sample.cpu, now, None, cpu_detail),
                MetricValue(SPECS[1], sample.memory, now, None, memory_detail,
-                           PRESSURE_TINT.get(sample.pressure, "critical" if sample.pressure > 4 else "normal")),
+                           memory_tint(sample.memory, sample.pressure)),
                disk_metric(SPECS[2], sample.disk, "読めません"),
                disk_metric(SPECS[3], sample.ssd, "未接続"))
     note, backup_warning = backup_line(sample.last_backup, sample.backup_running, sample.backup_percent, now,
@@ -283,13 +297,22 @@ class _VmStatistics64(ctypes.Structure):  # mach/vm_statistics.h の struct vm_s
 HOST_VM_INFO64 = 4  # mach/host_info.h
 
 
-def swap_pages(host) -> int:
-    """起動後のスワップの読み書きの合計（ページ数）。"""
+def vm_statistics(host) -> _VmStatistics64:
     stats = _VmStatistics64()
     count = ctypes.c_uint(ctypes.sizeof(stats) // 4)
     if _libc.host_statistics64(host, HOST_VM_INFO64, ctypes.byref(stats), ctypes.byref(count)) != 0:
         raise OSError("host_statistics64 を読めません")
+    return stats
+
+
+def swap_pages(stats: _VmStatistics64) -> int:
+    """起動後のスワップの読み書きの合計（ページ数）。"""
     return stats.swapins + stats.swapouts
+
+
+def used_pages(stats: _VmStatistics64) -> int:
+    """使用済みのメモリ（ページ数）。アクティビティモニタの「使用済みメモリ」と同じ、アプリ＋確保＋圧縮。"""
+    return (stats.internal_page_count - stats.purgeable_count) + stats.wire_count + stats.compressor_page_count
 
 
 def swap_rate(before: tuple[float, int] | None, now: float, pages: int, page_size: int) -> float | None:
@@ -518,7 +541,8 @@ class LocalReader:
         size = ctypes.c_size_t(ctypes.sizeof(swap))
         if _libc.sysctlbyname(b"vm.swapusage", ctypes.byref(swap), ctypes.byref(size), None, 0) != 0:
             raise OSError("sysctl vm.swapusage を読めません")
-        now, pages = time.monotonic(), swap_pages(self.host)
+        vm = vm_statistics(self.host)
+        now, pages = time.monotonic(), swap_pages(vm)
         rate = swap_rate(self.previous_swap, now, pages, swap.pagesize)
         pressure = sysctl("kern.memorystatus_vm_pressure_level").value
         self.swap_busy_since = busy_since(self.swap_busy_since, self.previous_swap[0] if self.previous_swap else None,
@@ -527,7 +551,7 @@ class LocalReader:
         running, percent = backup_progress()
         self._backup(running)
         return Sample(cpu=cpu, performance=performance, efficiency=efficiency,
-                      memory=100 - sysctl("kern.memorystatus_level").value, memory_total=self.memory_total,
+                      memory=100 * used_pages(vm) * swap.pagesize / self.memory_total, memory_total=self.memory_total,
                       pressure=pressure, swap=swap.used,
                       disk=volume("/"), ssd=volume(self.ssd_path), thermal=self._thermal(), smart=self._smart(),
                       last_backup=self.last_backup, backup_running=running, backup_percent=percent,

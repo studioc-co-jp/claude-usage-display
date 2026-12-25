@@ -1,3 +1,4 @@
+import ctypes
 import os
 import plistlib
 import re
@@ -55,19 +56,20 @@ class BuildTest(unittest.TestCase):
         reading = lm.build(sample(), NOW)
         metrics = reading.status.metrics
         self.assertEqual([m.spec.label for m in metrics], ["CPU", "メモリ", "ディスク", "SSD"])
-        self.assertEqual([m.spec.threshold for m in metrics], [80, 85, 90, 90])
+        self.assertEqual([m.spec.threshold for m in metrics], [80, 90, 90, 90])
         self.assertEqual([m.detail for m in metrics],
-                         [("性能 13%", "効率 40%"), ("14.1/32 GB",), ("327/494 GB",), ("1.6/4.0 TB",)])
+                         [("性能 13%", "効率 40%"), ("14.1/32 GB", "Swap 0.0 GB"), ("327/494 GB",), ("1.6/4.0 TB",)])
         self.assertAlmostEqual(metrics[2].value, 66.18, places=2)
         self.assertIsNone(reading.status.monitor)
         self.assertEqual((reading.note, reading.warnings), ("バックアップ 8:33", ()))
 
-    def test_memory_color_follows_the_pressure_level_not_the_percentage(self):
-        # macOS の逼迫の判定は割合を使わない（xnu vm_pageout.c）。割合が低くても、段階が上がれば色を変える
-        for pressure, tint in ((1, "normal"), (2, "warning"), (4, "critical")):
-            with self.subTest(pressure=pressure):
-                self.assertEqual(lm.build(sample(memory=30, pressure=pressure), NOW).status.metrics[1].tint, tint)
-        self.assertEqual(lm.build(sample(memory=95, pressure=1), NOW).status.metrics[1].tint, "normal")
+    def test_memory_color_is_the_worse_of_the_percentage_and_the_pressure_level(self):
+        # 段階だけで決めていたので、80% でも青だった（2026-12-25）。79.5 は画面に「80」と出る
+        for memory, pressure, tint in (
+                (30, 1, "normal"), (30, 2, "warning"), (30, 4, "critical"), (30, 8, "critical"), (79.4, 1, "normal"),
+                (79.6, 1, "warning"), (89.4, 1, "warning"), (89.6, 1, "critical"), (92, 2, "critical"), (82, 4, "critical")):
+            with self.subTest(memory=memory, pressure=pressure):
+                self.assertEqual(lm.build(sample(memory=memory, pressure=pressure), NOW).status.metrics[1].tint, tint)
         self.assertIsNone(lm.build(sample(), NOW).status.metrics[0].tint)  # CPU はしきい値で決める
 
     def test_missing_volumes_and_cpu_kinds(self):
@@ -149,15 +151,44 @@ class CpuTest(unittest.TestCase):
         self.assertTrue(all(len(t) == 4 for t in ticks))
         # 起動後の累計なので、vm_stat の Swapins と Swapouts の合計をはさむ。再起動の直後は 0 のこともある
         # （2026-10-27、macOS 27.2 への更新の後。0 より大きいと決めつけていたため落ちた）
-        first = lm.swap_pages(reader_host)
+        first = lm.swap_pages(lm.vm_statistics(reader_host))
         vm_stat = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
         counted = sum(int(m) for m in re.findall(r"^Swap(?:ins|outs):\s+(\d+)\.", vm_stat, re.MULTILINE))
         # macOS は、続けて読むと最長で約 1 秒前の値を返す（2026-12-25 に実測。Mac が重いときに 1 度落ちた）
         end = time.monotonic() + 5
-        while (second := lm.swap_pages(reader_host)) < counted and time.monotonic() < end:
+        while (second := lm.swap_pages(lm.vm_statistics(reader_host))) < counted and time.monotonic() < end:
             time.sleep(0.2)
         self.assertLessEqual(first, counted)
         self.assertLessEqual(counted, second)
+
+    def test_used_memory_matches_vm_stat(self):
+        # 100 - kern.memorystatus_level は、アプリのメモリを除くので、74% のときに 48% と出ていた（2026-12-25）
+        stats = lm._VmStatistics64(internal_page_count=800, purgeable_count=10, wire_count=200, compressor_page_count=600,
+                                   external_page_count=300, free_count=50, active_count=500, inactive_count=590)
+        self.assertEqual(lm.used_pages(stats), 1590)
+        # この Mac の値。読む間にも動くので、いちばん近い回で比べる（総ページ数の 2% 以内）
+        host, total = lm._libc.mach_host_self(), lm.sysctl("hw.memsize", ctypes.c_uint64).value
+        gaps = []
+        for _ in range(5):
+            text = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
+            page = int(re.search(r"page size of (\d+)", text)[1])
+            count = lambda name: int(re.search(rf"^{name}:\s+(\d+)", text, re.M)[1])  # noqa: E731
+            expected = (count("Anonymous pages") - count("Pages purgeable") + count("Pages wired down")
+                        + count("Pages occupied by compressor"))
+            gaps.append(abs(lm.used_pages(lm.vm_statistics(host)) - expected) * page / total)
+            if min(gaps) < 0.02:
+                break
+            time.sleep(0.5)
+        self.assertLess(min(gaps), 0.02)
+
+    def test_the_sample_uses_the_used_memory(self):
+        stats = lm._VmStatistics64(internal_page_count=2 ** 20)
+        with mock.patch.object(lm, "vm_statistics", return_value=stats), \
+                mock.patch.object(lm.LocalReader, "_backup"), mock.patch.object(lm, "_run", return_value=None):
+            reader = lm.LocalReader()
+            sample = reader.sample()
+        page = lm.sysctl("hw.pagesize", ctypes.c_uint64).value
+        self.assertAlmostEqual(sample.memory, 100 * 2 ** 20 * page / reader.memory_total)
 
 
 class ParseTest(unittest.TestCase):

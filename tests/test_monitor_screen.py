@@ -389,19 +389,27 @@ class LocalScreenTest(unittest.TestCase):
         second = [image.getpixel((x + threshold_x + dx, y + threshold_y + ms.DETAIL_LINE - dy))
                   for dx in range(0, 60) for dy in range(1, size)]
         self.assertTrue(any(p != BACKGROUND for p in second))
-        # メモリは 1 行だけ（2 行目の位置は空いている）
-        x, y = ms.LANDSCAPE.cells[1]
+        # ディスクは 1 行だけ（2 行目の位置は空いている）
+        x, y = ms.LANDSCAPE.cells[2]
         second = [image.getpixel((x + threshold_x + dx, y + threshold_y + ms.DETAIL_LINE - dy))
                   for dx in range(0, 60) for dy in range(1, size)]
         self.assertTrue(all(p == BACKGROUND for p in second))
 
-    def test_memory_ring_follows_the_pressure_level(self):
+    def test_the_swap_line_fits_on_the_screen(self):
+        x = ms.LANDSCAPE.cells[1][0] + ms.LANDSCAPE.threshold[0]
+        self.assertLess(x + font(ms.LANDSCAPE.threshold[3], SMALL_WEIGHT).getlength("Swap 88.8 GB"), 480)
+        image = self.render(memory=78, swap=round(88.8 * 2 ** 30))
+        self.assertTrue(all(image.getpixel((479, y)) == BACKGROUND for y in range(320)))
+
+    def test_memory_ring_follows_the_percentage_and_the_pressure_level(self):
         cx, cy, radius, width = ms.LANDSCAPE.ring
         x, y = ms.LANDSCAPE.cells[1]
         at_twelve = (round(x + cx), round(y + cy - radius + width / 2))  # 弧の始まり（12 時）
         self.assertTrue(near(self.render(memory=30, pressure=2).getpixel(at_twelve), ORANGE))
         self.assertTrue(near(self.render(memory=30, pressure=4).getpixel(at_twelve), RED))
-        self.assertFalse(near(self.render(memory=95, pressure=1).getpixel(at_twelve), ORANGE))
+        self.assertTrue(near(self.render(memory=82, pressure=1).getpixel(at_twelve), ORANGE))
+        self.assertTrue(near(self.render(memory=95, pressure=1).getpixel(at_twelve), RED))
+        self.assertTrue(near(self.render(memory=74, pressure=1).getpixel(at_twelve), ms.BLUE))
 
     def test_note_is_shown_with_a_green_dot_and_warnings_replace_it(self):
         header = lambda image: [image.getpixel((px, round(ms.LANDSCAPE.dot_y))) for px in range(116, 364)]
