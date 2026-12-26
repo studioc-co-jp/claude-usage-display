@@ -19,7 +19,7 @@ Claude Code の利用枠 3 つ（**5 時間・週次・Fable 週次**）を、Ma
 | 機種 | Turing Smart Screen 3.5 インチ（rev A、USB `1a86:5722`、シリアル `USB35INCHIPSV2`）。AliExpress の TURZX 品（商品 ID 1005008850981488）。2026-10-09 に届いた。いまは 3.5 インチ 2 台と 5.2 インチ 1 台（§5） | 商品画像の付属ソフト画面（ウィンドウ名 `Turing Smart Screen`、Screen Flip・Theme・Brightness）が rev A の付属ソフトと一致 |
 | 画面 | 480×320 の横向き。**ゲージ型（カード 3 枚に円形ゲージ）が既定。**最初に作った横棒の画面は `--theme classic` で残す。常駐の利用枠は `--theme pace`（§4-24） | ユーザーが選択（2026-10-05。経緯は §4-5） |
 | 言語 | Python 3（Homebrew の python3 3.14）、Pillow・pyusb・boto3 など（版は `requirements.txt`）、Homebrew の libusb | 手元で動作確認済み |
-| 利用枠の取得 | Keychain の `Claude Code-credentials` からアクセストークンを読み、`GET https://api.anthropic.com/api/oauth/usage`（ヘッダー `anthropic-beta: oauth-2025-04-20`）を 2 分ごとに呼ぶ | 2026-10-05 にこの Mac で HTTP 200 を確認（§4） |
+| 利用枠の取得 | Keychain の `Claude Code-credentials` からアクセストークンを読み、`GET https://api.anthropic.com/api/oauth/usage`（ヘッダー `anthropic-beta: oauth-2025-04-20`）を 5 分ごとに呼ぶ（2026-12-27 まで 2 分ごと。§4-43） | 2026-10-05 にこの Mac で HTTP 200 を確認（§4） |
 | 送信方式 | **シリアル（`/dev/cu.usbmodem…`）を使わず、libusb でバルク OUT `0x03` に直接書く** | macOS ではシリアル経由だと画像が崩れる（§4） |
 | 記事 | 完成後、studioc で `/techblog-write` | studioc の `CLAUDE.md` §3 |
 
@@ -74,7 +74,7 @@ Claude Code の利用枠 3 つ（**5 時間・週次・Fable 週次**）を、Ma
 .venv/bin/python -m claude_usage_display preview --demo -o demo.png  # API を呼ばず見本の値で描く
 .venv/bin/python -m claude_usage_display probe                    # ディスプレイの USB 情報とインターフェース確保の可否
 .venv/bin/python -m claude_usage_display test-pattern             # 向きと色の確認画面（左上が赤で「左上」）
-.venv/bin/python -m claude_usage_display run                      # 常駐（--brightness 30 --interval 120 --flip --save-png --theme）
+.venv/bin/python -m claude_usage_display run                      # 常駐（--brightness 30 --interval 300 --flip --save-png --theme）
 scripts/install-launch-agent.sh [run のオプション]                 # 自動起動の登録（登録し直し）
 scripts/uninstall-launch-agent.sh                                 # 自動起動の解除
 ```
@@ -548,7 +548,7 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 - **観測**: 常駐のログで、2026-11-03 15:47:50 の取得から「利用枠の API の枠: weekly_all・is_active、weekly_scoped（Fable）」となり、`session` の項目そのものが `limits` から消えた（その直前の記録は同日 08:09 の「session、weekly_all・is_active、weekly_scoped（Fable）」）。同時に警告「5 時間の枠が利用枠の API の応答にありません（limits に session が無いか、使用率が空）」が出て、Claude の画面の見出しに「5時間の枠がなくなりました」が出た（§5 の 12 の「気づくための仕組み」が働いた）。2026-11-04 07:42 の時点でも戻っていない
 - §5 の 12 で「そのときに確かめる」としていた、制限が外れた後の API の形は、**`session` の項目が `limits` から消える**だった（`is_active` だけが変わる形ではなかった）。公式の確かめ方（claude.ai の Settings > Usage に Current session が無いこと）は、こちらからは画面を見られないので、ユーザーに伝えた
 - **ユーザーの決定**: 画面は「いまのまま」（5 時間の段は「--」のまま、見出しの注意も出し続ける。枠が戻れば値が出る）。週次だけにする案・Fable 週次を代わりに出す案は選ばれなかった
-- **ユーザーの予定**（2026-11-04）: Ultra は解約し、来月から Max に戻る。5 時間の段はそのまま残す。Max に戻って `limits` に `session` が戻れば、常駐は次の取得（2 分以内）で 5 時間の値を出し、見出しの注意を消してログに「…戻りました」を残す（`_watch_session`。テスト `test_missing_session_is_shown_as_a_notice_and_logged_once`）。プログラムの変更も常駐の起動し直しも要らない
+- **ユーザーの予定**（2026-11-04）: Ultra は解約し、来月から Max に戻る。5 時間の段はそのまま残す。Max に戻って `limits` に `session` が戻れば、常駐は次の取得（5 分以内）で 5 時間の値を出し、見出しの注意を消してログに「…戻りました」を残す（`_watch_session`。テスト `test_missing_session_is_shown_as_a_notice_and_logged_once`）。プログラムの変更も常駐の起動し直しも要らない
 - **見出しの「5時間の枠がなくなりました」を出さないことにした**（2026-11-04、ユーザーの指示「ヘッダーの 5時間の枠がなくなりました は消して元に戻そう」）。`__main__.NO_SESSION` と `Runner.notice` を外し、見出しには取得の失敗だけを出す元の形に戻した。ログ（無くなったときの警告・戻ったときの「…戻りました」・枠の種類の記録）は残した（`Runner.session_missing`）。テストは `test_missing_session_is_logged_once_and_not_shown_in_the_header`・`test_missing_session_does_not_change_the_header` に書き直した。README の「困ったとき」の行も「5 時間のメーターが「--」のまま」に直した
 
 ### 4-29. 利用枠の画面の名前を、棒の真上に移した（2026-11-04）
@@ -745,10 +745,19 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
   - 赤の帯は、サイトの停止を証明書より先に、同じ種類の中では新しい順に出す（古い順だったので、証明書の警告の間に起きた停止が「ほか 1 件」に隠れた）
   - この Mac の注意が 2 つ以上あれば「ほか N 件」を添える（先頭だけが出て、メモリの注意の間は SMART の異常が隠れた）
   - 黒の画面でも、取得に失敗している間は 2 行目に「14:05 時点」を出す（`large_alerts`。§4-23 で消えることを伝えていた時点を、戻した）
-  - 利用枠は、リセットの時刻を過ぎたら次に取れるまで「--」にする（`render.current`。取得に失敗したままだと「93%」の赤と「リセット済み」が並んだ。取得が正常でも、リセットの直後は最長で約 2 分「--」になる）
+  - 利用枠は、リセットの時刻を過ぎたら次に取れるまで「--」にする（`render.current`。取得に失敗したままだと「93%」の赤と「リセット済み」が並んだ。取得が正常でも、リセットの直後は、次の取得まで「--」になる。間隔を 5 分にした 2026-12-27 からは最長で約 5 分）
 - **終わりの時刻を分にそろえた変更で、件数の赤が 5 分ではなく 10 分続くようになっていた**（7 回目の点検。入れてから 6 分で直した）。5〜10 分前の区間がちょうど `COUNTER_FRESH` になり、いまの件数に数えていた
 
 - **8 回目の点検では、直す価値のある問題は見つからなかった。**今日の変更の前（`a787554`）と後（`ba7763d`）を、模擬の時計と読み取りで同じ 12 通りの時系列（正常な日・しきい値の前後・通信の切れ・日付の変わり目・枠のリセット・サイトの停止と復旧など）に通し、文言・色・赤の時間・点灯と消灯・ログの行数を比べた。違いは、意図した変更だけだった。画素の目視はしていない
+
+### 4-43. 利用枠の取得の間隔を、2 分から 5 分にした（2026-12-27）
+
+- **きっかけ**: 2026-12-26 の 12:39〜14:50 に HTTP 429 が 15 回出た（どれも Retry-After: 0 で、次の取得で戻った）。ユーザーの質問「頻発するとまずくない？ 短期間で繰り返して BAN されたという記事も見た。間隔を空けることも検討すべき？」で調べ、ユーザーが 5 分を選んだ
+- **429 は、このツールだけでは無くせない。**公式リポジトリの issue（anthropics/claude-code #77477。利用者の報告）は、10〜15 個のセッションがそれぞれ利用枠を取りに行き、アカウント単位の上限に触れるとする。モデルの利用には影響しないとも書かれている。この Mac では Claude Code が 19 個と Orca が動いていた。15 回の最初は Orca の起動の 14 秒後だが、Orca が呼んだ記録は無く、原因とは確定しない
+- **減る回数**: 点灯していた 10.6 時間（2026-12-26）で、約 320 回から約 130 回。消灯中は、前から取得していない
+- **BAN の事例**: WinBuzzer（2026-02-19）が、使用量を追跡する Mac アプリを作った後に止められたという利用者の申告を紹介している。理由は書かれておらず、元の投稿は見つからなかった。取得の間隔が理由だとする記述も見つからなかった。README の「止められたという報告は見つかりませんでした」を直した
+- **残るリスク**: ログイン用のトークンを Claude Code の外から使う方式が、規約の文言に当てはまる（README「規約上の位置づけ」）。間隔を長くしても変わらない。無くすには、公式のステータスラインの `rate_limits` に替える（5 時間と週次だけで、モデル別の週次は無い。2026-12-27 に公式の文書で確認）か、利用枠の表示をやめる
+- **引き換えに遅くなるもの**: 数字の更新、429 の後の取り直し、リセットの直後の「--」が、最長で約 5 分になる。通信の失敗の取り直し（5 秒後、その後 30 秒ごと）は変わらない
 
 ## 5. いまの登録と、残っていること
 

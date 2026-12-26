@@ -928,6 +928,14 @@ class ArgumentsTest(unittest.TestCase):
                 called = run if argv[0] == "run" else monitor
                 self.assertEqual(called.call_args.args[0].away_minutes, int(argv[2]) if len(argv) > 2 else 10)
 
+    def test_usage_is_fetched_every_five_minutes_by_default(self):
+        """HTTP 429 を減らすため、2 分から延ばした（2026-12-27 ユーザーが決定）。サーバーの状態は 60 秒のまま。"""
+        with mock.patch.object(cli, "cmd_run", return_value=0) as run, \
+                mock.patch.object(cli, "cmd_monitor", return_value=0) as monitor:
+            cli.main(["run"])
+            cli.main(["monitor"])
+        self.assertEqual((run.call_args.args[0].interval, monitor.call_args.args[0].interval), (300, 60))
+
     def test_local_defaults_and_location(self):
         with mock.patch.object(cli, "cmd_local", return_value=0) as local:
             cli.main(["local"])

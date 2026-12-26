@@ -52,7 +52,8 @@ DEVICE_RETRY_SECONDS = 10
 SAVED_USAGE = Path.home() / "Library/Caches/claude-usage-display/usage.json"  # 最後に取れた利用枠の値（常駐だけが使う）
 STUCK_SECONDS = 600  # 常駐の処理がこの秒数進まなければ、固まったとみなして終了する（launchd が起動し直す）
 RETRY_SECONDS = 5  # 利用枠の取得で通信に失敗したとき、1 度だけすぐに取り直すまでの秒数
-TRANSIENT_INTERVAL = 30  # 取り直しても通信できない間の、取得の間隔（秒）。2 分待つと、戻った後も「通信できません」が残る
+USAGE_INTERVAL = 300  # 利用枠の取得の間隔（秒）。2026-12-27 に 120 から延ばした（HTTP 429 を減らすため。docs/handover.md §4-43）
+TRANSIENT_INTERVAL = 30  # 取り直しても通信できない間の、取得の間隔（秒）。次の取得まで待つと、戻った後も「通信できません」が残る
 DEVICE_IDS ="・".join([f"{TURZX_VID:04x}:{pid:04x}" for pid in TURZX_MODELS] + [f"{VID:04x}:{PID:04x}"])
 
 DEFAULT_THEME = "gauge"
@@ -494,7 +495,7 @@ class Runner(_Resident):
     def _restore(self) -> None:
         """前回の常駐が最後に取った値から始める。取得の間隔（``interval``）も、その取得から数える。
 
-        2026-12-25 に、起動し直しを 2 分以内に重ねたら最初の取得が HTTP 429 になり、値を持っていないので画面が
+        2026-12-25 に、起動し直しを 2 分以内（当時の間隔）に重ねたら最初の取得が HTTP 429 になり、値を持っていないので画面が
         「取得の間隔を空けています」だけになった。
         """
         self.snapshot = load_snapshot(self.saved, self.args.model) if self.saved else None
@@ -510,7 +511,7 @@ class Runner(_Resident):
             save_snapshot(self.saved, self.snapshot, self.args.model)
         except OSError as e:  # 保存できなくても、表示は続ける
             log.warning("利用枠の値を保存できません（%s）", type(e).__name__)
-            self.saved = None  # 2 分ごとに繰り返し残さない
+            self.saved = None  # 取得のたびに繰り返し残さない
 
     def _watch_icons(self) -> None:
         """アイコンのフォルダの中身が変わったときだけ、読み直す。フォルダが無くなったときと戻ったときは、ログに残す。
@@ -969,7 +970,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="3.5 インチを USB の位置で選ぶ（probe が出す「位置 0x…」。同じ 3.5 インチを 2 台つなぐときに使う）")
         p.set_defaults(func=func)
         if name == "run":
-            p.add_argument("--interval", type=int, default=120, help="取得の間隔（秒、既定: 120）")
+            p.add_argument("--interval", type=int, default=USAGE_INTERVAL, help="取得の間隔（秒、既定: %(default)s）")
             p.add_argument("--save-png", help="送った画像をこのパスにも保存する（確認用）")
             p.add_argument("--theme", choices=THEMES, default=DEFAULT_THEME, help=theme_help)
             add_gemini_options(p)

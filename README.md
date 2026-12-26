@@ -6,7 +6,7 @@ Claude Code の利用枠 3 つ（**5 時間・週次・Fable 週次**）を、Ma
 
 - 画面は 480×320 の横向きです（5.2 インチの 1280×720 にも出せます。「対応機種」を参照）。カード 3 枚に、円形のゲージで使用率を、その下にリセット時刻（日本時間）とリセットまでの残り時間を出します
 - ゲージの色は使用率で変わります。80% 未満は青、80% 以上はオレンジ、90% 以上は赤です
-- 利用枠は 2 分ごとに取得し、画面は 1 分ごとに描き直します（残り時間の表示を進めるため）
+- 利用枠は 5 分ごとに取得し、画面は 1 分ごとに描き直します（残り時間の表示を進めるため）
 - 取得に失敗したときは、前回の値を残したまま、上端の見出しの位置に理由をオレンジで、右にその値を取得した時刻（「16:50 時点」。今日でなければ「12/22 16:50 時点」）を出します
 - まだ値が無いときは、ゲージを灰色にして「--」を出します
 
@@ -26,11 +26,11 @@ Claude Code の利用枠 3 つ（**5 時間・週次・Fable 週次**）を、Ma
 
 **2. Claude Code のログイン用のトークンを、Claude Code ではないプログラムから使っています。これは規約の文言に当てはまります。**
 
-- [Consumer Terms of Service](https://www.anthropic.com/legal/consumer-terms)（Free・Pro・Max に適用。2025-10-08 発効）の §3「Use of our Services」は、API キーを使う場合と明示の許可がある場合を除き、ボットやスクリプトなどの自動の手段でサービスにアクセスすることを禁じています（"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, to access the Services through automated or non-human means, whether through a bot, script, or otherwise."）。このツールは、ログイン用のトークンを使い、スクリプトから 2 分ごとに API を呼びます
+- [Consumer Terms of Service](https://www.anthropic.com/legal/consumer-terms)（Free・Pro・Max に適用。2025-10-08 発効）の §3「Use of our Services」は、API キーを使う場合と明示の許可がある場合を除き、ボットやスクリプトなどの自動の手段でサービスにアクセスすることを禁じています（"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, to access the Services through automated or non-human means, whether through a bot, script, or otherwise."）。このツールは、ログイン用のトークンを使い、スクリプトから 5 分ごとに API を呼びます
 - Claude Code の [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) の「Authentication and credential use」は、ログイン用の認証（OAuth）を、Claude Code と Anthropic 純正のアプリを普通に使うためのものとしています。そのうえで、第三者の開発者が Free・Pro・Max の資格情報を使ってリクエストを送ることを認めていません
 - 違反と判断された場合について、Consumer Terms の §12「General terms」の Termination は、Anthropic が予告なく利用を停止または解約できること、違反による解約ではサブスクリプションの返金が無いことを定めています
 
-同じ方式（ログイン用のトークンで同じ API を呼ぶ）のツールは、ほかにもあります。2026-10-09 に調べた範囲では、利用枠を読むだけのツールが止められたという報告は見つかりませんでした。ただし、それは規約上認められていることを意味しません。使うかどうかは、上の点を踏まえて判断してください。
+同じ方式（ログイン用のトークンで同じ API を呼ぶ）のツールは、ほかにもあります。一方で、Claude Code の使用量を追跡する Mac アプリを作った後にアカウントを止められたという利用者の申告が、[2026 年 2 月に報じられています](https://winbuzzer.com/2026/02/19/anthropic-bans-claude-subscription-oauth-in-third-party-apps-xcxwbn/)（止められた理由は書かれておらず、元の投稿は 2026-12-27 に探して見つかりませんでした）。取得の間隔を長くしても、この方式が規約の文言に当てはまることは変わりません。使うかどうかは、上の点を踏まえて判断してください。
 
 規約の範囲で利用枠を見るなら、Claude Code がステータスラインのスクリプトに渡す `rate_limits`（[Customize your status line](https://code.claude.com/docs/en/statusline) の「Rate limit usage」）が公式の経路です。5 時間と週次の使用率・リセット時刻が入っています。モデル別の週次（Fable 週次）は含まれません。このツールは、この経路には対応していません。
 
@@ -145,7 +145,7 @@ python3 -m venv .venv
 | `--device auto\|3.5\|5.2` | `test-pattern`・`run`・`monitor` | `auto` | 使うディスプレイ。`auto` は 5.2 インチを先に探す |
 | `--brightness N` | `test-pattern`・`run`・`monitor`・`local` | 30 | 明るさ（0〜100） |
 | `--flip` | `test-pattern`・`run`・`monitor`・`local` | なし | 上下を反転する。ケーブルの向きに合わせて付ける |
-| `--interval 秒` | `run`・`monitor`・`local` | 120（`run`）・60 | 値を取得する間隔（60 以上） |
+| `--interval 秒` | `run`・`monitor`・`local` | 300（`run`）・60 | 値を取得する間隔（60 以上） |
 | `--save-png パス` | `run` | なし | ディスプレイへ送った画像を、このパスにも保存する（確認用） |
 | `--gemini` | `preview`・`run` | なし | Antigravity の Gemini の枠も下の段に出す（ゲージ型だけ） |
 | `--gemini-interval 秒` | `run` | 900 | Gemini の枠を取得する間隔（300 以上） |
@@ -315,7 +315,7 @@ scripts/install-launch-agent.sh --local --location 0x00112000                   
 | 上下が逆 | `--flip` を付けます。自動起動では `scripts/install-launch-agent.sh --flip` で登録し直します |
 | 「ログイン切れ（Claude Code を起動すると戻ります）」 | Claude Code を起動します。アクセストークンの更新は Claude Code に任せており、このプログラムは更新しません |
 | 「Keychain にログイン情報がありません」 | Claude Code に、Claude のサブスクリプション（Pro・Max）のアカウントでログインします（`claude` を起動して `/login`） |
-| 「取得の間隔を空けています」 | API から間隔を空けるよう求められています（HTTP 429）。指示された秒数（2 分より短ければ 2 分）を待って自動で取り直します。その間も、最後に取れた値を出し続けます（起動し直した直後も、`~/Library/Caches/claude-usage-display/usage.json` に保存した 6 時間以内の値から始めます）。ログには、毎回「取得の間隔を空けるよう求められました（HTTP 429。Retry-After: 212 → 212 秒。次の取得は 23:00:01）」のように、API が指示した待ち時間と次の取得の時刻が残り、戻ったときには「取得が戻りました（22:56:29 から 3 分 28 秒）」と残ります。同じ API を同じトークンで呼ぶほかのアプリ（Orca など）が動いていると、出やすくなります |
+| 「取得の間隔を空けています」 | API から間隔を空けるよう求められています（HTTP 429）。指示された秒数（取得の間隔の 5 分より短ければ 5 分）を待って自動で取り直します。その間も、最後に取れた値を出し続けます（起動し直した直後も、`~/Library/Caches/claude-usage-display/usage.json` に保存した 6 時間以内の値から始めます）。ログには、毎回「取得の間隔を空けるよう求められました（HTTP 429。Retry-After: 212 → 212 秒。次の取得は 23:00:01）」のように、API が指示した待ち時間と次の取得の時刻が残り、戻ったときには「取得が戻りました（22:56:29 から 3 分 28 秒）」と残ります。同じ API を同じトークンで呼ぶほかのアプリ（Orca など）が動いていると、出やすくなります |
 | 「通信できません」 | ネットワークを確かめます。つながれば次の取得で戻ります。利用枠の画面は、5 秒後に 1 度取り直しても通じないときに出し、その後は 30 秒ごとに試します。理由はログに残ります（「通信できないため 5 秒後に取り直します（…）」） |
 | 「Keychain の応答がありません」 | Mac が重いか、キーチェーンの許可を求める画面が出たままです。許可の画面があれば答えます。応答が戻れば、次の取得で直ります |
 | 「ログイン情報の形式が想定と違います」「ログイン情報にトークンがありません」「応答を読めません」「取得に失敗しました（HTTP …）」 | 1 回だけなら、次の取得で直ります。続くときは、Claude Code のログイン情報か、文書化されていない利用枠の API の形が変わっています。`git pull` で新しい版にします |
