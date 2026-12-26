@@ -8,6 +8,7 @@ Claude Code の利用枠（5 時間・週次・Fable 週次）を、USB でつ�
 
 - 全体の規則は `~/.claude/CLAUDE.md`（GitHub `studioc-co-jp/studioc-claude-config`）に従う。ユーザーに見える文章は日本語・です/ます調で書く。README・コメント・ログの文言も日本語で書く
 - **アクセストークンを画面・ログ・ファイル・commit に出さない。**例外の文言やデバッグ出力にも入れない。値を示す必要があるときは長さかマスク済みの形にする
+- **利用枠は、Claude Code 自身のコマンド（`claude -p "/usage"`。`claude_usage_display/claude_cli.py`）で読む。ログイン用のトークンで利用枠の API を直接呼ばない**（2026-12-27 ユーザーが決定。`docs/handover.md` §4-44）。`--source api` は比べるために残しただけで、常駐には使わない。このコマンドは、通信に失敗しても終了コード 0 で、最大 60 分前の値を印なしで返す。値の時刻は必ず `cachedUsageUtilization.fetchedAtMs` から取る。テストが本物の API とコマンドを呼ばないよう、`tests/test_runner.py` の `setUpModule` の仕掛けを外さない
 - **Keychain のログイン情報（`Claude Code-credentials`）は読むだけで書かない。**リフレッシュトークンも使わない。更新結果を書き戻すと Claude Code のログインが壊れる（junhoyeo/tokscale #1001）
 - 利用枠 API の生の応答をリポジトリに入れない。fixtures には使う項目だけを残す。トップレベルにある用途不明の項目（社内コード名に見える名前）は、fixtures にも記事にも載せない
 - **GPL-3.0 のコード（`mathoudebine/turing-smart-screen-python` と gist `amarok30/cddaa9a9…`）を流用しない。**使ってよいのは仕様（コマンド番号・バイト配置・転送の規則）だけで、コードは自前で書く

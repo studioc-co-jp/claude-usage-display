@@ -20,19 +20,20 @@ Claude Code の利用枠 3 つ（**5 時間・週次・Fable 週次**）を、Ma
 
 ## 規約上の位置づけ（使う前に読んでください）
 
-このツールは、Anthropic とは関係の無い非公式のツールです。次の 2 点を承知したうえで使ってください。
+このツールは、Anthropic とは関係の無い非公式のツールです。
 
-**1. 公式に説明されていない API を使っています。**利用枠は `GET https://api.anthropic.com/api/oauth/usage` から取得しています。この API は Anthropic の公開文書に載っておらず、仕様は保証されていません。
+**既定（`--source cli`）では、ログイン用のトークンを読みません。**利用枠は、その Mac に入っている Claude Code 自身のコマンド `claude -p "/usage"` を 5 分ごとに実行して読みます（2026-12-27 から）。認証も通信も Claude Code が行い、モデルは呼ばれません（費用 0）。
 
-**2. Claude Code のログイン用のトークンを、Claude Code ではないプログラムから使っています。これは規約の文言に当てはまります。**
+- Claude Code の [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) は、改変していない Claude Code に、本人が自分のサブスクリプションでログインすることを妨げないとしています。`-p` は、スクリプトから使うために公開されている機能です（[Run Claude Code programmatically](https://code.claude.com/docs/en/headless)）
+- 5 分ごとに `/usage` を読む使い方を、名指しで認める記載は見つかりませんでした。`/usage` の文の形も約束されていないため、Claude Code の更新で読めなくなることがあります
 
-- [Consumer Terms of Service](https://www.anthropic.com/legal/consumer-terms)（Free・Pro・Max に適用。2025-10-08 発効）の §3「Use of our Services」は、API キーを使う場合と明示の許可がある場合を除き、ボットやスクリプトなどの自動の手段でサービスにアクセスすることを禁じています（"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, to access the Services through automated or non-human means, whether through a bot, script, or otherwise."）。このツールは、ログイン用のトークンを使い、スクリプトから 5 分ごとに API を呼びます
+**`--source api` は、規約の文言に当てはまる方式です。**2026-12-27 までの既定で、比べるために残しています。公開文書に載っていない API（`GET https://api.anthropic.com/api/oauth/usage`）を、Keychain にある Claude Code のログイン用のトークンで、Claude Code ではないプログラムから直接呼びます。
+
+- [Consumer Terms of Service](https://www.anthropic.com/legal/consumer-terms)（Free・Pro・Max に適用。2025-10-08 発効）の §3「Use of our Services」は、API キーを使う場合と明示の許可がある場合を除き、ボットやスクリプトなどの自動の手段でサービスにアクセスすることを禁じています（"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, to access the Services through automated or non-human means, whether through a bot, script, or otherwise."）。`--source api` は、ログイン用のトークンを使い、スクリプトから 5 分ごとに API を呼びます
 - Claude Code の [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) の「Authentication and credential use」は、ログイン用の認証（OAuth）を、Claude Code と Anthropic 純正のアプリを普通に使うためのものとしています。そのうえで、第三者の開発者が Free・Pro・Max の資格情報を使ってリクエストを送ることを認めていません
 - 違反と判断された場合について、Consumer Terms の §12「General terms」の Termination は、Anthropic が予告なく利用を停止または解約できること、違反による解約ではサブスクリプションの返金が無いことを定めています
 
-同じ方式（ログイン用のトークンで同じ API を呼ぶ）のツールは、ほかにもあります。一方で、Claude Code の使用量を追跡する Mac アプリを作った後にアカウントを止められたという利用者の申告が、[2026 年 2 月に報じられています](https://winbuzzer.com/2026/02/19/anthropic-bans-claude-subscription-oauth-in-third-party-apps-xcxwbn/)（止められた理由は書かれておらず、元の投稿は 2026-12-27 に探して見つかりませんでした）。取得の間隔を長くしても、この方式が規約の文言に当てはまることは変わりません。使うかどうかは、上の点を踏まえて判断してください。
-
-規約の範囲で利用枠を見るなら、Claude Code がステータスラインのスクリプトに渡す `rate_limits`（[Customize your status line](https://code.claude.com/docs/en/statusline) の「Rate limit usage」）が公式の経路です。5 時間と週次の使用率・リセット時刻が入っています。モデル別の週次（Fable 週次）は含まれません。このツールは、この経路には対応していません。
+`--source api` と同じ方式のツールは、ほかにもあります。それらの利用者がアカウントを止められたという申告は、2026-12-27 に調べた範囲で 3 件ありました（[2026 年 2 月の報道](https://winbuzzer.com/2026/02/19/anthropic-bans-claude-subscription-oauth-in-third-party-apps-xcxwbn/)、[CodexBar の issue](https://github.com/steipete/CodexBar/issues/2366)、[Orca の issue](https://github.com/stablyai/orca/issues/21583)）。どれも、利用枠の取得が理由だとは確かめられていません（Orca の件の通知は、対応国の方針を理由に挙げ、異議申し立ての後に戻っています）。取得の間隔を長くしても、この方式が規約の文言に当てはまることは変わりません。
 
 ## きっかけ（元の記事）
 
@@ -59,7 +60,7 @@ nuits_jp（NAKAMURA Atsushi）さんの X の記事「[AI専用ダッシュボ�
 
 1. **ディスプレイの通信方式が違う。**このリポジトリでは 3.5 インチ（rev A）を使います。3.5 インチは 9.2 インチと通信方式がまったく違い、暗号化したヘッダーも画像ファイルも使いません。6 バイトのコマンドを送り、続けて画素を RGB565 のまま流します。Token Dashboard の送信部（`internal/turzx`）は使えないため、rev A の仕様を [turing-smart-screen-python](https://github.com/mathoudebine/turing-smart-screen-python) から読み取り、送信部を Python で書きました
 2. **macOS では画像が崩れる。**turing-smart-screen-python 自身も、macOS では画像が崩れる問題を抱えています（[issue #7](https://github.com/mathoudebine/turing-smart-screen-python/issues/7)、2022 年 2 月から open）。issue #7 で報告された原因に従い、シリアルポートを使わずに libusb で USB 転送を直接組み立てて送ることで回避しました（「仕組み」を参照）
-3. **利用枠をどこから取るか。**Token Dashboard は、手元の利用枠を同梱の [tokscale](https://github.com/junhoyeo/tokscale) で取得しています。このリポジトリは、tokscale と同じ API（`/api/oauth/usage`）を直接呼びます。tokscale には以前、アクセストークンを更新してログイン情報に書き戻した結果、Claude Code のログインが切れる不具合がありました（[#1001](https://github.com/junhoyeo/tokscale/issues/1001)、修正済み）。同じことが起きないよう、このリポジトリはログイン情報を読むだけにしています
+3. **利用枠をどこから取るか。**Token Dashboard は、手元の利用枠を同梱の [tokscale](https://github.com/junhoyeo/tokscale) で取得しています。このリポジトリは、Claude Code 自身のコマンド（`claude -p "/usage"`）で読みます（2026-12-27 までは、tokscale と同じ API を直接呼んでいました）。tokscale には以前、アクセストークンを更新してログイン情報に書き戻した結果、Claude Code のログインが切れる不具合がありました（[#1001](https://github.com/junhoyeo/tokscale/issues/1001)、修正済み）。同じことが起きないよう、このリポジトリはログイン情報を書き換えません
 4. **GPL のコードを持ち込まない。**turing-smart-screen-python と、issue #7 で示された macOS 用の実装は、どちらも GPL-3.0-or-later です（各ファイルの `SPDX-License-Identifier`）。コードは流用せず、コマンド番号・バイトの並び・転送の規則といった仕様だけを使って書いています
 
 いまの状態: 2026-10-09 にディスプレイが届き、Mac mini（M4、macOS 27.0.1）で表示と自動起動まで確かめました。2026-12-25 の時点では、3.5 インチ 2 台と 5.2 インチ 1 台を同時に動かしています。3.5 インチの 1 画面（307,200 バイト）の転送には約 1.9 秒かかり、速さを決めているのはディスプレイ側の受け取りです。そこで、変わった区画だけを送ります（時刻だけなら約 0.03 秒）。
@@ -121,7 +122,7 @@ python3 -m venv .venv
 .venv/bin/python -m claude_usage_display preview -o preview.png
 ```
 
-`preview.png` に今の利用枠が描かれていれば、Keychain の読み取りと利用枠の取得はできています。
+`preview.png` に今の利用枠が描かれていれば、利用枠の取得はできています。
 
 ## 使い方
 
@@ -146,6 +147,7 @@ python3 -m venv .venv
 | `--brightness N` | `test-pattern`・`run`・`monitor`・`local` | 30 | 明るさ（0〜100） |
 | `--flip` | `test-pattern`・`run`・`monitor`・`local` | なし | 上下を反転する。ケーブルの向きに合わせて付ける |
 | `--interval 秒` | `run`・`monitor`・`local` | 300（`run`）・60 | 値を取得する間隔（60 以上） |
+| `--source cli\|api` | `preview`・`run` | `cli` | 利用枠の値の取り方。`cli` は Claude Code の `claude -p "/usage"`、`api` はログイン用のトークンで API を直接呼ぶ（「規約上の位置づけ」を読んでから使う） |
 | `--save-png パス` | `run` | なし | ディスプレイへ送った画像を、このパスにも保存する（確認用） |
 | `--gemini` | `preview`・`run` | なし | Antigravity の Gemini の枠も下の段に出す（ゲージ型だけ） |
 | `--gemini-interval 秒` | `run` | 900 | Gemini の枠を取得する間隔（300 以上） |
@@ -171,7 +173,7 @@ scripts/uninstall-launch-agent.sh          # 解除
 
 - 登録すると `~/Library/LaunchAgents/jp.co.studioc.claude-usage-display.plist` ができます。ひな形は `launchd/jp.co.studioc.claude-usage-display.plist` です
 - ログは `~/Library/Logs/claude-usage-display.log` に出ます。接続・切断や取得の失敗など、状態が変わったときだけ書くため、ほとんど増えません
-- ディスプレイがつながっていないあいだは、10 秒ごとに接続を確かめるだけで、利用枠の API は呼びません。ディスプレイが届く前に登録しておいても負荷はありません
+- ディスプレイがつながっていないあいだは、10 秒ごとに接続を確かめるだけで、利用枠は取得しません。ディスプレイが届く前に登録しておいても負荷はありません
 - オプションを変えるときは、`install-launch-agent.sh` を新しいオプションで実行し直します（登録し直します）
 - リポジトリの場所を移したときも、移した先で `install-launch-agent.sh` を実行し直します
 - `install-launch-agent.sh --help`（`--monitor --help` なども）は、オプションの説明を出すだけで、登録は変えません。登録せずに作られる plist を見るときは、`DRY_RUN=1 scripts/install-launch-agent.sh …` と実行します
@@ -188,7 +190,7 @@ tail -f ~/Library/Logs/claude-usage-display.log
 キーボードとマウスを 10 分触らないと、ディスプレイを消します（`--away-minutes` で分数を変えられます。0 で消しません）。触ると、1 秒ほどで点き直します（3.5 インチは、続けて約 2 秒で最新の表示になります）。
 
 - 3.5 インチは画面を消す命令（`SCREEN_OFF`）で、5.2 インチは黒一色の画像と明るさ 0 で消します。5.2 インチは、黒の JPEG では前の PNG に隠れて消えません（「仕組み」を参照）
-- 利用枠の画面は、消えている間は利用枠の API を呼びません。点き直したときに取得し直します
+- 利用枠の画面は、消えている間は利用枠を取得しません。点き直したときに取得し直します
 - サーバーの状態の画面は、消えている間も取得を続け、画面全体が赤になる異常のときは点けて赤を出します。席に戻ったときに異常に気付けるようにするためです
 - 常駐が終わるとき（解除・登録のやり直し・`launchctl kickstart -k` での起動し直し）も、画面を消してから終わります。常駐が止まったまま、最後の画面が点き続けないようにするためです。強制終了（SIGKILL）や異常終了のときは消えません
 - 触らない時間は、macOS の IOKit の `HIDIdleTime`（キーボード・マウスを最後に触ってからの時間。`ioreg -c IOHIDSystem` で見える値）を直接読みます。Mac の画面が消えたかどうかでは判定しません。CoreGraphics（`CGDisplayIsAsleep`）で問い合わせる方法は WindowServer に接続することになり、試した直後に Mac がフリーズしたためです（原因はセキュリティソフトと macOS の `trustd` の行き詰まりで、問い合わせとの関係は確定しませんでした）。Mac の画面が消えるまでの時間（`pmset -g` の `displaysleep`）に合わせておけば、ほぼ同じ時に消えます（既定の 10 分は、作者の Mac の設定に合わせたもの）
@@ -299,12 +301,12 @@ scripts/install-launch-agent.sh --local --location 0x00112000                   
 プログラムは、ディスプレイをつないだ Mac の上で動きます。ディスプレイには、プログラムもログも残りません。別の Mac で使うときは、その Mac で次を行います。
 
 1. 「準備」の手順で、リポジトリを取ってきて仮想環境を作る（Homebrew と libusb も、その Mac に入れる）
-2. その Mac の Claude Code に、Claude のサブスクリプション（Pro・Max）でログインしておく。利用枠は、その Mac の Keychain にあるログイン情報で取得します。同じアカウントなら、どの Mac でも同じ値が出ます
+2. その Mac の Claude Code に、Claude のサブスクリプション（Pro・Max）でログインしておく。利用枠は、その Mac の Claude Code が、自分のログイン情報で取得します。同じアカウントなら、どの Mac でも同じ値が出ます
 3. 自動起動を使うなら、その Mac で `scripts/install-launch-agent.sh` を実行する
 4. ディスプレイは、USB-A の端子（USB ハブやモニターの USB-A 端子）に、付属の USB-A⇔USB-C ケーブルでつなぐ（「困ったとき」の USB-C の項を参照）
 
 - ログ（`~/Library/Logs/claude-usage-display.log`）は、Mac ごとに別のファイルです。ある Mac につないでいたときのことは、その Mac のログで確かめます
-- ディスプレイがつながっていない Mac では、プログラムは 10 秒ごとに接続を確かめるだけで、利用枠の API は呼びません。2 台の Mac に自動起動を登録しておいても、API を呼ぶのはディスプレイをつないでいる方だけです
+- ディスプレイがつながっていない Mac では、プログラムは 10 秒ごとに接続を確かめるだけで、利用枠は取得しません。2 台の Mac に自動起動を登録しておいても、取得するのはディスプレイをつないでいる方だけです
 - 更新は、それぞれの Mac で `git pull` と `.venv/bin/pip install -r requirements.txt` を行い、自動起動を登録し直します
 
 ## 困ったとき
@@ -313,19 +315,25 @@ scripts/install-launch-agent.sh --local --location 0x00112000                   
 |---|---|
 | 画面が崩れる（縞模様・ずれた画像） | ディスプレイの USB-C を抜き差しします。パネルは画素を数えながら受け取るため、一度ずれると電源を入れ直すまで戻らないことがあります。`run` は接続のたびに全画面分の黒を送って同期を取り直しますが、それで戻らないときの手段です |
 | 上下が逆 | `--flip` を付けます。自動起動では `scripts/install-launch-agent.sh --flip` で登録し直します |
-| 「ログイン切れ（Claude Code を起動すると戻ります）」 | Claude Code を起動します。アクセストークンの更新は Claude Code に任せており、このプログラムは更新しません |
-| 「Keychain にログイン情報がありません」 | Claude Code に、Claude のサブスクリプション（Pro・Max）のアカウントでログインします（`claude` を起動して `/login`） |
-| 「取得の間隔を空けています」 | API から間隔を空けるよう求められています（HTTP 429）。指示された秒数（取得の間隔の 5 分より短ければ 5 分）を待って自動で取り直します。その間も、最後に取れた値を出し続けます（起動し直した直後も、`~/Library/Caches/claude-usage-display/usage.json` に保存した 6 時間以内の値から始めます）。ログには、毎回「取得の間隔を空けるよう求められました（HTTP 429。Retry-After: 212 → 212 秒。次の取得は 23:00:01）」のように、API が指示した待ち時間と次の取得の時刻が残り、戻ったときには「取得が戻りました（22:56:29 から 3 分 28 秒）」と残ります。同じ API を同じトークンで呼ぶほかのアプリ（Orca など）が動いていると、出やすくなります |
-| 「通信できません」 | ネットワークを確かめます。つながれば次の取得で戻ります。利用枠の画面は、5 秒後に 1 度取り直しても通じないときに出し、その後は 30 秒ごとに試します。理由はログに残ります（「通信できないため 5 秒後に取り直します（…）」） |
-| 「Keychain の応答がありません」 | Mac が重いか、キーチェーンの許可を求める画面が出たままです。許可の画面があれば答えます。応答が戻れば、次の取得で直ります |
-| 「ログイン情報の形式が想定と違います」「ログイン情報にトークンがありません」「応答を読めません」「取得に失敗しました（HTTP …）」 | 1 回だけなら、次の取得で直ります。続くときは、Claude Code のログイン情報か、文書化されていない利用枠の API の形が変わっています。`git pull` で新しい版にします |
+| 「利用枠を更新できません」 | Claude Code が、15 分より古い値を返しました。Claude Code は、通信できないときや API から間隔を空けるよう求められたとき（HTTP 429）に、最大 60 分前に保存した値を返します。どちらかは出力から分かりません。前の値を出したまま、5 分ごとに自動で取り直します。15 分以内の値なら、見出しの時刻（値が実際に取れた時刻）だけが進まずに残ります |
+| 「Claude Code へのログインが要ります」 | Claude Code に、Claude のサブスクリプション（Pro・Max・Ultra）のアカウントでログインします（`claude` を起動して `/login`） |
+| 「claude（Claude Code）が見つかりません」「Claude Code を起動できません」 | `claude` を、PATH・`~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin` の順に探します。どこにも無ければ、Claude Code を入れます |
+| 「Claude Code の応答がありません」 | `claude` が 90 秒で終わりませんでした。Mac が重いときに出ます。次の取得で直ります |
+| 「Claude Code の更新が要ります」 | `/usage` を `-p` で使えない古い版です。`claude update` で更新し、常駐を起動し直します |
+| 「利用枠を読めません」「応答を読めません」 | 1 回だけなら、次の取得で直ります。続くときは、`claude -p "/usage"` の文の形が変わっています。`git pull` で新しい版にします |
+| 「ログイン切れ（Claude Code を起動すると戻ります）」（`--source api`） | Claude Code を起動します。アクセストークンの更新は Claude Code に任せており、このプログラムは更新しません |
+| 「Keychain にログイン情報がありません」（`--source api`） | Claude Code に、Claude のサブスクリプション（Pro・Max）のアカウントでログインします（`claude` を起動して `/login`） |
+| 「取得の間隔を空けています」（`--source api`） | API から間隔を空けるよう求められています（HTTP 429）。指示された秒数（取得の間隔の 5 分より短ければ 5 分）を待って自動で取り直します。その間も、最後に取れた値を出し続けます（起動し直した直後も、`~/Library/Caches/claude-usage-display/usage.json` に保存した 6 時間以内の値から始めます）。ログには、毎回「取得の間隔を空けるよう求められました（HTTP 429。Retry-After: 212 → 212 秒。次の取得は 23:00:01）」のように、API が指示した待ち時間と次の取得の時刻が残り、戻ったときには「取得が戻りました（22:56:29 から 3 分 28 秒）」と残ります。同じ API を同じトークンで呼ぶほかのアプリ（Orca など）が動いていると、出やすくなります |
+| 「通信できません」（サーバーの状態と、`--source api`） | ネットワークを確かめます。つながれば次の取得で戻ります。利用枠の画面は、5 秒後に 1 度取り直しても通じないときに出し、その後は 30 秒ごとに試します。理由はログに残ります（「通信できないため 5 秒後に取り直します（…）」） |
+| 「Keychain の応答がありません」（`--source api`） | Mac が重いか、キーチェーンの許可を求める画面が出たままです。許可の画面があれば答えます。応答が戻れば、次の取得で直ります |
+| 「ログイン情報の形式が想定と違います」「ログイン情報にトークンがありません」「取得に失敗しました（HTTP …）」（`--source api`） | 1 回だけなら、次の取得で直ります。続くときは、Claude Code のログイン情報か、文書化されていない利用枠の API の形が変わっています。`git pull` で新しい版にします |
 | Gemini の段の「Antigravity にログインしていません」「agy …」「Gemini の枠が応答にありません」など | `agy` を起動してログインし、`agy -p /usage` で枠が出るかを確かめます。版が古いと出たときは、`agy` を更新します |
 | サーバーの状態の「AWS の鍵か権限が合いません」「Keychain に鍵がありません」 | 「準備」の 1・2 の権限と、`monitor.toml` のサービス名・Keychain の項目を確かめます。鍵を入れ替えたときは、次の取得で読み直します |
 | サーバーの状態の「値を読めません」「監視の状態を読めません」「取得に失敗しました（コード）」 | AWS の応答か、状態ファイルの中身が想定と違います。括弧の中かログのコードで調べます（`NoSuchKey` は、状態ファイルの場所の誤りです）。読めたほうの値での判定は続けます |
 | この Mac の状態の「値を読めません」と「14:05 時点」 | この Mac の値の一部を読めず、前回の値を出しています。ログに理由が残ります |
 | ログの「送信に失敗しました。接続し直します」「ディスプレイの初期化に失敗しました」「ディスプレイを開けません」 | 自動で接続し直します。続くときは、ディスプレイの USB-C を抜き差しします。別のプロセスが同じディスプレイを使っていないかも確かめます（常駐の間の `probe` は「インターフェースを確保できません」と出ます） |
 | ログの「処理が 10 分以上進まないので、終了して起動し直します」 | USB や macOS の呼び出しが戻らず、常駐が固まりました。launchd が自動で起動し直します。止まった場所が続けて残ります |
-| 5 時間のメーターが「--」のまま | 利用枠の API の応答に 5 時間の枠がありません（`limits` に `session` が無いか、使用率が空）。取得はできており、週次の値は出ています。Ultra プランは、アカウントの検証が済むと 5 時間の制限が無くなります（[What is the Ultra plan?](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan)。claude.ai の Settings > Usage に Current session の欄が無ければ検証済み）。ログには、無くなったときの警告「5 時間の枠が利用枠の API の応答にありません…」と、戻ったときの「…戻りました」、そのときの枠の種類（「利用枠の API の枠: …」）が残ります。枠が戻れば、次の取得で値が出ます |
+| 5 時間のメーターが「--」のまま | 応答に 5 時間の枠がありません。取得はできており、週次の値は出ています。Ultra プランは、アカウントの検証が済むと 5 時間の制限が無くなります（[What is the Ultra plan?](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan)。claude.ai の Settings > Usage に Current session の欄が無ければ検証済み）。ログには、無くなったときの警告「5 時間の枠が応答にありません」と、戻ったときの「…戻りました」、そのときの枠の種類（「利用枠の種類: …」）が残ります。枠が戻れば、次の取得で値が出ます |
 | 見出しのロゴやアイコンが出ない | 画像のファイルかフォルダが無くなっています。ログの「ロゴの画像がありません…」「アイコンのフォルダがありません…」に、探した場所が出ます。画像を戻すと、どの画面も次の更新で戻ります（起動し直しは要りません） |
 | `probe` で「接続されていません」 | ケーブルがデータ通信に対応しているかと、`system_profiler SPUSBHostDataType` に `USB Product ID: 0x5722` が出るかを確かめます（「対応機種」を参照） |
 | Mac の USB-C 端子に USB-C⇔USB-C ケーブルでつなぐと、電源が入らない | ディスプレイ側の USB-C 端子が、USB-C の受電側の印（CC 端子の Rd）を示していないためです。USB-C の電源側は、この印を見つけるまで 5V を出しません（USB Type-C 仕様 §4.5.1.3.1）。付属の USB-A⇔USB-C ケーブルで USB-A の端子（USB ハブなど）につなぐか、Mac の USB-C 端子に「USB-C（オス）→ USB-A（メス）」の変換アダプターを付けてつなぎます |
@@ -336,12 +344,12 @@ scripts/install-launch-agent.sh --local --location 0x00112000                   
 
 ## 仕組み
 
-1. macOS の Keychain から、Claude Code が保存したログイン情報（項目名 `Claude Code-credentials`）を読み、アクセストークンを取り出します
-2. `GET https://api.anthropic.com/api/oauth/usage`（ヘッダー `anthropic-beta: oauth-2025-04-20`）で利用枠を取得し、`limits` 配列から 5 時間・週次・モデル別週次の 3 本を取り出します
+1. 5 分ごとに、Claude Code の `claude -p "/usage" --output-format json` を実行します。`/usage` は、画面に出さない「会話の記録の集計」に 10 秒ほどかかるため、このコマンドにだけ会話の記録（`~/.claude/projects`）を読ませません（`sandbox-exec`）。1 回は約 1 秒です
+2. 返ってきた文の `Current week (all models): … % used · resets …` の行から、5 時間・週次・モデル別週次の 3 本を取り出します。値が実際に取れた時刻は、`~/.claude.json` の `cachedUsageUtilization.fetchedAtMs` から読みます（ほかの項目は使いません）
 3. Pillow で 480×320 の画像を描き、RGB565（リトルエンディアン）に変換します。前回送ったものと同じなら送りません。3.5 インチでは、変わった区画（幅 32 ピクセルの倍数）だけを送ります。変わった所が画面の 6 割を超えるときと、区画だけの更新が 60 回続いたときは、全画面を送ります
 4. libusb でディスプレイのバルク OUT エンドポイント `0x03` に直接書きます
 
-ログイン情報は読むだけで、書き換えません。アクセストークンを画面やログに出すこともしません。
+ログイン情報は読みません。`--source api` のときだけ Keychain から読み、書き換えず、アクセストークンを画面やログに出しません。
 
 macOS では、ディスプレイをシリアルポート（`/dev/cu.usbmodem…`）として扱うと画像が崩れます。macOS の CDC ドライバーが USB 転送を分割・結合し、パネルのファームウェアが転送の単位でコマンドと画素を区別しているためです。そこでシリアルを使わず、コマンドを 1 つずつ別の転送で送り、画素を 64 バイトの倍数で区切って送っています。
 

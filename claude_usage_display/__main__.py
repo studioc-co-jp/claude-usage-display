@@ -35,6 +35,7 @@ from PIL import Image
 from . import gauge, local_monitor, monitor_screen, pace, render
 from .antigravity import LABELS as GEMINI_LABELS
 from .antigravity import AntigravityError, AntigravityReader
+from .claude_cli import ClaudeReader
 from .presence import DEFAULT_AWAY_MINUTES, POLL_SECONDS, Presence
 from .render import render_test_pattern
 from .server_monitor import (Assessment, AwsReader, ConfigError, CounterValue, FetchError, Incident, MetricValue, MonitorConfig,
@@ -141,6 +142,15 @@ def _classic(snapshot, now, status=None, labels=("5時間", "週次", "Fable週�
 THEMES = {"gauge": gauge.render, "classic": _classic, "pace": pace.render}
 
 
+# 利用枠の値の取り方。cli は Claude Code 自身のコマンド（claude_cli.py）。api は公式に説明されていない API を、ログイン用の
+# トークンで直接呼ぶ（2026-12-27 まで使っていた。docs/handover.md §4-44）
+SOURCES = ("cli", "api")
+
+
+def _fetch_usage(args, reader: ClaudeReader) -> Snapshot:
+    return fetch_snapshot(args.model) if args.source == "api" else reader.fetch(args.model)
+
+
 def _demo_snapshot(now: datetime, model: str) -> Snapshot:
     return Snapshot((
         Meter("5時間", 26, now + timedelta(hours=1, minutes=5)),
@@ -165,7 +175,7 @@ def cmd_preview(args) -> int:
         snapshot = _demo_snapshot(now, args.model)
     else:
         try:
-            snapshot = fetch_snapshot(args.model)
+            snapshot = _fetch_usage(args, ClaudeReader())
         except UsageError as e:
             status = e.message
             print(f"取得に失敗しました: {e.message}", file=sys.stderr)
@@ -474,11 +484,12 @@ class Runner(_Resident):
         self.stop = threading.Event()
         self.snapshot: Snapshot | None = None
         self.status: str | None = None
-        self.session_missing = False  # 利用枠の API の応答に 5 時間の枠が無いか（ログに残すため）
+        self.session_missing = False  # 応答に 5 時間の枠が無いか（ログに残すため）
         self.limits_seen: tuple[str, ...] | None = None  # 前回の応答の limits の枠の種類（変わったときだけ記録する）
         self.next_fetch = 0.0
         self.failed_since: datetime | None = None  # 取得に失敗し始めた時刻（戻ったときに止まっていた長さを記録する）
         self.retried = False  # 通信の失敗の後、すぐの取り直しを済ませたか（取得が戻るまで 1 度だけ）
+        self.reader = ClaudeReader()
         self.saved = getattr(args, "saved_usage", None)
         self._restore()
         self.icons: dict[str, Image.Image] = {}
@@ -540,7 +551,7 @@ class Runner(_Resident):
         if now < self.next_fetch:
             return
         try:
-            self.snapshot = fetch_snapshot(self.args.model)
+            self.snapshot = _fetch_usage(self.args, self.reader)
             if self.status and self.failed_since:
                 log.info("取得が戻りました（%s から %s）", f"{self.failed_since:%H:%M:%S}",
                          _duration(datetime.now(render.JST) - self.failed_since))
@@ -579,13 +590,13 @@ class Runner(_Resident):
         ユーザーの指示で見出しには出さないことにした（2026-11-04。Max に戻れば枠も戻る。docs/handover.md §4-28）。
         """
         if snapshot.limits != self.limits_seen:
-            log.info("利用枠の API の枠: %s", "、".join(snapshot.limits) or "なし")
+            log.info("利用枠の種類: %s", "、".join(snapshot.limits) or "なし")
             self.limits_seen = snapshot.limits
         missing = snapshot.meters[0].percent is None
         if missing and not self.session_missing:
-            log.warning("5 時間の枠が利用枠の API の応答にありません（limits に session が無いか、使用率が空）")
+            log.warning("5 時間の枠が応答にありません")
         elif not missing and self.session_missing:
-            log.info("5 時間の枠が利用枠の API の応答に戻りました")
+            log.info("5 時間の枠が応答に戻りました")
         self.session_missing = missing
 
     def _fetch_gemini_if_due(self) -> None:
@@ -948,6 +959,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--gemini", action="store_true",
                        help="Antigravity の Gemini の枠も出す（下の段。ゲージ型の画面だけ）")
         p.add_argument("--agy", help="agy（Antigravity の CLI）のパス（既定: PATH と /opt/homebrew/bin などから探す）")
+        p.add_argument("--source", choices=SOURCES, default=SOURCES[0],
+                       help="利用枠の値の取り方（既定: cli は Claude Code の claude -p /usage。api はログイン用のトークンで"
+                            "利用枠の API を直接呼ぶ。README「規約上の位置づけ」を読んでから使う）")
         p.add_argument("--icons", help="見出しに出すアイコン（claude.png・gemini.png）のフォルダ")
 
     add_gemini_options(preview)

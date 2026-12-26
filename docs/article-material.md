@@ -126,6 +126,7 @@ Claude Code の利用枠 3 つ（5 時間・週次・Fable 週次）を、Mac �
 
 ### 4-5. 利用枠の取り方
 
+- **2026-12-27 から、Claude Code 自身のコマンド `claude -p "/usage" --output-format json` で読んでいます**（経緯と確かめたことは `docs/handover.md` §4-44）。以下は、それまでの取り方です
 - Claude Code が macOS の Keychain に保存したログイン情報（項目名 `Claude Code-credentials`）からアクセストークンを読み、`GET https://api.anthropic.com/api/oauth/usage`（ヘッダー `anthropic-beta: oauth-2025-04-20`）を呼びます。呼び方は tokscale（`junhoyeo/tokscale`、MIT）の `crates/tokscale-cli/src/commands/usage/claude.rs` と同じです
 - 応答の `limits` 配列に、5 時間（`kind: "session"`）・週次（`weekly_all`）・モデル別の週次（`weekly_scoped`、`scope.model.display_name: "Fable"`）が入っています
 - **ログイン情報は読むだけで、書き戻しません。**tokscale には、期限切れのトークンを更新してログイン情報に書き戻した結果、Claude Code のログインが切れる不具合がありました（tokscale #1001「Claude usage refresh corrupts Claude Code credentials and logs users out」、修正済み）。期限切れのときは「ログイン切れ（Claude Code を起動すると戻ります）」と表示し、更新は Claude Code に任せます
@@ -133,7 +134,7 @@ Claude Code の利用枠 3 つ（5 時間・週次・Fable 週次）を、Mac �
 
 ## 5. 作ったものの仕組み
 
-1. 5 分ごとに（2026-12-27 まで 2 分ごと）Keychain からトークンを読み、利用枠を取得します
+1. 5 分ごとに、Claude Code 自身のコマンドで利用枠を取得します（2026-12-27 までは、2 分ごとに Keychain のトークンで API を呼んでいました）
 2. 毎分（分が変わった直後）、Pillow で 480×320 の画像を描き、RGB565 の 307,200 バイトに変換します。残り時間の表示を進めるため、取得とは別に描き直します
 3. 前回送ったものと同じなら送りません。違えば、表示コマンド（6 バイト）を 1 回の転送で送り、続けて画素を 4,096 バイトずつ送ります
 4. ディスプレイがつながっていないあいだは、10 秒ごとに接続を確かめるだけで、API は呼びません

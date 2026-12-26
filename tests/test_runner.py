@@ -24,8 +24,17 @@ from tests.test_turzx_usb import decrypt
 LANDSCAPE_HEADER = encode_command(Command.DISPLAY_BITMAP, 0, 0, 479, 319)
 
 
+def setUpModule():
+    """差し替えを忘れたテストが、本物の利用枠の API・Keychain・claude に触れないようにする（2026-12-27 に API を数回呼んだ）。"""
+    for target in ("claude_usage_display.usage.read_access_token", "claude_usage_display.usage.fetch_raw",
+                   "claude_usage_display.claude_cli.find_claude"):
+        patcher = mock.patch(target, side_effect=AssertionError(f"本物を呼ぼうとしました: {target}"))
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
 def make_args(**overrides):
-    values = dict(model="Fable", brightness=30, flip=False, interval=120, save_png=None, theme="gauge", device="auto")
+    values = dict(model="Fable", brightness=30, flip=False, interval=120, save_png=None, theme="gauge", device="auto", source="api")
     values.update(overrides)
     return argparse.Namespace(**values)
 
@@ -126,7 +135,7 @@ class RunnerTest(unittest.TestCase):
             "取得の間隔を空けるよう求められました（HTTP 429。Retry-After: 212 → 212 秒。次の取得は 23:00:01）",
             "取得の間隔を空けるよう求められました（HTTP 429。Retry-After: 212 → 212 秒。次の取得は 23:03:33）",
             "取得が戻りました（22:56:29 から 7 分 6 秒）",
-            "利用枠の API の枠: なし",  # 最初に取れたときに 1 度、枠の種類を記録する（見本の値は limits を持たない）
+            "利用枠の種類: なし",  # 最初に取れたときに 1 度、枠の種類を記録する（見本の値は limits を持たない）
         ])
         self.assertIsNone(runner.status)
 
@@ -146,11 +155,11 @@ class RunnerTest(unittest.TestCase):
                 missing.append(runner.session_missing)
         self.assertEqual(missing, [False, True, True, False])
         self.assertEqual([r.getMessage() for r in logs.records], [
-            "利用枠の API の枠: session・is_active、weekly_all",
-            "利用枠の API の枠: weekly_all",
-            "5 時間の枠が利用枠の API の応答にありません（limits に session が無いか、使用率が空）",
-            "利用枠の API の枠: session・is_active、weekly_all",
-            "5 時間の枠が利用枠の API の応答に戻りました",
+            "利用枠の種類: session・is_active、weekly_all",
+            "利用枠の種類: weekly_all",
+            "5 時間の枠が応答にありません",
+            "利用枠の種類: session・is_active、weekly_all",
+            "5 時間の枠が応答に戻りました",
         ])
         self.assertIsNone(runner.status)  # 取得の失敗ではない
 
@@ -927,6 +936,25 @@ class ArgumentsTest(unittest.TestCase):
                 cli.main(argv)
                 called = run if argv[0] == "run" else monitor
                 self.assertEqual(called.call_args.args[0].away_minutes, int(argv[2]) if len(argv) > 2 else 10)
+
+    def test_default_source_never_touches_the_api_or_the_token(self):
+        """既定では、利用枠の API を直接呼ばず、Keychain のトークンも読まない（2026-12-27 ユーザーが決定）。"""
+        with mock.patch.object(cli, "cmd_run", return_value=0) as run:
+            cli.main(["run"])
+        args = run.call_args.args[0]
+        self.assertEqual(args.source, "cli")
+        with mock.patch.object(cli, "fetch_snapshot", side_effect=AssertionError("API")), \
+                mock.patch("claude_usage_display.usage.read_access_token", side_effect=AssertionError("Keychain")), \
+                mock.patch.object(cli.ClaudeReader, "fetch",
+                                  side_effect=[UsageError("利用枠を更新できません"), snapshot()]) as fetch:
+            runner = cli.Runner(args)
+            runner._fetch_if_due()
+            self.assertEqual(runner.status, "利用枠を更新できません")
+            self.assertGreater(runner.next_fetch, time.monotonic() + 290)  # 1 回に 10 秒かかるので、すぐには取り直さない
+            runner.next_fetch = 0.0
+            runner._fetch_if_due()
+            self.assertIsNone(runner.status)
+        self.assertEqual([c.args for c in fetch.call_args_list], [("Fable",), ("Fable",)])
 
     def test_usage_is_fetched_every_five_minutes_by_default(self):
         """HTTP 429 を減らすため、2 分から延ばした（2026-12-27 ユーザーが決定）。サーバーの状態は 60 秒のまま。"""
