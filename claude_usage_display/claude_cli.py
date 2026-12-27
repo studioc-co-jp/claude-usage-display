@@ -13,6 +13,8 @@
   実際に取れた時刻は ``~/.claude.json`` の ``cachedUsageUtilization.fetchedAtMs`` にあるので、それを値の時刻にする。
   ``STALE_SECONDS`` より古ければ、取得の失敗として扱う
 - ログインを読めないときは、利用枠の行が無い費用の文だけを返す（これも終了コード 0。環境変数 ``USER`` が無くても同じ）
+- 途中で SIGTERM を送ると、自分で後始末をして 1 秒以内に終わる（終了コードは 0 か 143。2026-12-28）。打ち切るときは、
+  ログインの更新を書き込む途中で切らないよう、SIGKILL の前に SIGTERM を送って少し待つ
 - 古い版が ``/usage`` を命令として扱わず、モデルに送って枠を使ったときは、以後 1 日は呼ばない
 """
 
@@ -37,6 +39,7 @@ SANDBOX = "/usr/bin/sandbox-exec"
 PROFILE = '(version 1)(allow default)(deny file-read-data (subpath (param "HISTORY")))'
 HISTORY = Path.home() / ".claude/projects"
 TIMEOUT_SECONDS = 90
+FINISH_SECONDS = 3  # 打ち切るとき、SIGTERM を送ってから SIGKILL までに待つ時間
 STALE_SECONDS = 15 * 60
 # launchd は PATH を渡さないので、公式のインストーラーと Homebrew の置き場所も探す
 SEARCH_PATHS = (Path.home() / ".local/bin/claude", Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))
@@ -50,7 +53,12 @@ _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
 
 
 def parse_reset(text: str, now: datetime) -> datetime:
-    """「resets Dec 28 at 10am (Asia/Tokyo)」を日時にする。年が無ければ今にいちばん近い年、日付が無ければ次に来る時刻。"""
+    """「resets Dec 28 at 10am (Asia/Tokyo)」を日時にする。年が無ければ now にいちばん近い年、日付が無ければ次に来る時刻。
+
+    now は値が取れた時刻。リセットは必ずそれより後なので、日付が無い 10am を、10 時過ぎに取れた値で「今日」と読まない
+    （週次のリセットの 24 時間前に「リセット済み」になる。2.1.100 は 24 時間以内の日付を省き、2.1.358 は省かない）。
+    1 分のゆとりは、端数を切り捨てた時刻（9:59:59.9 が 9:59am）のため。
+    """
     match = _RESET.search(text)
     if match is None:
         raise ValueError("リセットの時刻の形が違う")
@@ -62,7 +70,7 @@ def parse_reset(text: str, now: datetime) -> datetime:
     local = now.astimezone(tz)
     if month is None:
         when = local.replace(second=0, microsecond=0, **clock)
-        return when if when > local - timedelta(hours=1) else when + timedelta(days=1)
+        return when if when > local - timedelta(minutes=1) else when + timedelta(days=1)
     number = _MONTHS.index(month.lower()) + 1
     years = (int(year),) if year else (local.year - 1, local.year, local.year + 1)
     found = []
@@ -75,7 +83,7 @@ def parse_reset(text: str, now: datetime) -> datetime:
 
 
 def parse_output(stdout: str, now: datetime, model: str = "Fable") -> Snapshot:
-    """コマンドの出力から「5 時間・週次・モデル別週次」の 3 本を取り出す。"""
+    """コマンドの出力から「5 時間・週次・モデル別週次」の 3 本を取り出す。now は値が取れた時刻。"""
     body = json.loads(stdout)
     if not isinstance(body, dict):
         raise UsageError("応答を読めません")
@@ -114,10 +122,30 @@ def find_claude() -> str | None:
     return shutil.which("claude") or next((str(p) for p in SEARCH_PATHS if os.access(p, os.X_OK)), None)
 
 
+def _run(command: list[str], timeout: float, **options) -> subprocess.CompletedProcess:
+    """コマンドを実行する。時間切れと終了の合図では、まず SIGTERM で終わらせる（``subprocess.run`` はすぐ SIGKILL を送る）。"""
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               encoding="utf-8", errors="replace", **options)
+    try:
+        stdout, _ = process.communicate(timeout=timeout)
+    except BaseException:  # 終了の合図（__main__._Stopping）も含む
+        try:
+            process.terminate()
+            process.wait(timeout=FINISH_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            process.kill()  # 終わっていれば何もしない
+            process.wait()
+            process.stdout.close()
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout)
+
+
 class ClaudeReader:
     """``claude`` を実行して利用枠を読む。"""
 
-    def __init__(self, claude: str | None = None, workdir: Path = WORKDIR, state: Path = STATE, run=subprocess.run):
+    def __init__(self, claude: str | None = None, workdir: Path = WORKDIR, state: Path = STATE, run=_run):
         self.claude, self.workdir, self.state, self.run = claude, Path(workdir), Path(state), run
         self.time_missing = False
 
@@ -140,19 +168,19 @@ class ClaudeReader:
             raise UsageError("claude（Claude Code）が見つかりません")
         try:
             self.workdir.mkdir(parents=True, exist_ok=True)
-            result = self.run([*_without_history(), path, *ARGS], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=TIMEOUT_SECONDS, cwd=self.workdir, env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
+            result = self.run([*_without_history(), path, *ARGS], timeout=TIMEOUT_SECONDS, cwd=self.workdir,
+                              env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
         except subprocess.TimeoutExpired as e:
             raise UsageError("Claude Code の応答がありません", detail=f"{TIMEOUT_SECONDS} 秒") from e
         except OSError as e:
             raise UsageError("Claude Code を起動できません", detail=type(e).__name__) from e
         now = datetime.now(timezone.utc)
+        at = self._measured_at(now)
         try:
-            snapshot = parse_output(result.stdout or "", now, model)
+            snapshot = parse_output(result.stdout or "", at, model)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as e:
             # 文の形は約束されていないので、変わっても常駐を落とさず、画面に理由を出す
             raise UsageError("応答を読めません", detail=f"{type(e).__name__}、終了コード {result.returncode}") from e
-        at = self._measured_at(now)
         if (now - at).total_seconds() > STALE_SECONDS:
             raise UsageError("利用枠を更新できません", detail=f"Claude Code が返したのは {at.astimezone():%H:%M:%S} の値")
-        return Snapshot(snapshot.meters, at, snapshot.limits)
+        return snapshot

@@ -75,10 +75,11 @@ class ResetTest(unittest.TestCase):
                  "resets Jan 4, 2027, 12am (UTC)": datetime(2027, 1, 4, tzinfo=timezone.utc),
                  "resets Dec 28 at 12 PM (UTC)": datetime(2026, 12, 28, 12, tzinfo=timezone.utc),
                  "resets 12:30am (Asia/Tokyo)": datetime(2026, 12, 28, 0, 30, tzinfo=JST),         # 次に来る時刻
-                 "resets 2pm (Asia/Tokyo)": datetime(2026, 12, 27, 14, tzinfo=JST)}                # 過ぎたばかり
+                 "resets 2pm (Asia/Tokyo)": datetime(2026, 12, 28, 14, tzinfo=JST),                # 24 時間以内の、明日の時刻
+                 "resets 2:05pm (Asia/Tokyo)": datetime(2026, 12, 27, 14, 5, tzinfo=JST)}          # 端数の切り捨て
         for text, expected in cases.items():
             with self.subTest(text=text):
-                self.assertEqual(cc.parse_reset(text, NOW), expected)
+                self.assertEqual(cc.parse_reset(text, NOW + timedelta(seconds=30)), expected)
         self.assertEqual(cc.parse_reset("resets Dec 31 at 10am (Asia/Tokyo)", datetime(2027, 1, 1, tzinfo=timezone.utc)),
                          datetime(2026, 12, 31, 10, tzinfo=JST))
 
@@ -105,7 +106,7 @@ class ReaderTest(unittest.TestCase):
         (command, options), = self.calls
         self.assertEqual(command[-7:], ["/x/claude", "-p", "/usage", "--output-format", "json",
                                         "--no-session-persistence", "--safe-mode"])
-        self.assertEqual((options["cwd"], options["stdin"]), (self.dir / "work", subprocess.DEVNULL))
+        self.assertEqual(options["cwd"], self.dir / "work")
         self.assertEqual(options["env"]["DISABLE_AUTOUPDATER"], "1")
         self.assertLess(options["timeout"], 600)
 
@@ -127,6 +128,44 @@ class ReaderTest(unittest.TestCase):
     def test_time_is_when_the_value_was_measured(self):
         snapshot = self.reader(age=200).fetch()
         self.assertAlmostEqual(snapshot.fetched_at.timestamp(), time.time() - 200, delta=5)
+
+    def test_reset_without_a_date_is_counted_from_when_the_value_was_measured(self):
+        """10 分前に取れた値の「5 分前の時刻」は、明日ではなく、もう過ぎたリセット。"""
+        reset = datetime.now(JST).replace(second=0, microsecond=0) - timedelta(minutes=5)
+        text = f"Current week (Fable): 7% used · resets {reset:%I:%M%p} (Asia/Tokyo)"
+        for age, expected in ((600, reset), (1, reset + timedelta(days=1))):
+            with self.subTest(age=age):
+                self.assertEqual(self.reader(output(text), age=age).fetch().meters[2].resets_at, expected)
+
+    def fake(self, script):
+        path = self.dir / "claude"
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+        self.reader()  # 値が取れた時刻のファイルを置く
+        return cc.ClaudeReader(str(path), self.dir / "work", self.dir / "state")
+
+    def test_broken_characters_do_not_stop_the_program(self):
+        with self.assertRaises(UsageError) as raised:
+            self.fake("printf '\\377\\376'; printf '\\377' >&2").fetch()
+        self.assertEqual(raised.exception.message, "応答を読めません")
+
+    def test_a_slow_command_can_finish_its_work_before_it_is_killed(self):
+        """SIGKILL では、ログインの更新を書き込む途中でも止まる。"""
+        script = f"trap 'echo 済 > \"{self.dir}/done\"; exit 0' TERM\necho 始 > \"{self.dir}/started\"\nwhile :; do sleep 0.1; done"
+        with mock.patch.object(cc, "TIMEOUT_SECONDS", 4), self.assertRaises(UsageError) as raised:
+            self.fake(script).fetch()
+        self.assertEqual(raised.exception.message, "Claude Code の応答がありません")
+        self.assertTrue((self.dir / "started").exists())
+        self.assertTrue((self.dir / "done").exists())
+
+    def test_a_command_that_ignores_the_signal_is_killed(self):
+        started = time.monotonic()
+        with mock.patch.object(cc, "TIMEOUT_SECONDS", 4), mock.patch.object(cc, "FINISH_SECONDS", 0.5), \
+                self.assertRaises(UsageError):
+            self.fake(f"trap '' TERM\necho $$ > \"{self.dir}/pid\"\nwhile :; do sleep 0.1; done").fetch()
+        self.assertLess(time.monotonic() - started, 20)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.dir / "pid").read_text()), 0)
 
     def test_saved_old_value_is_a_failure(self):
         """通信できないと、Claude Code は最大 60 分前の値を、印を付けずに返す。"""
