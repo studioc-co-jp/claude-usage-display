@@ -167,6 +167,22 @@ class ReaderTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.dir / "pid").read_text()), 0)
 
+    def test_a_stop_signal_does_not_leave_the_command_running(self):
+        """終了の合図（``__main__._Stopping``）は ``Exception`` ではない。その道筋でも、コマンドを終わらせてから抜ける。"""
+        class Stop(BaseException):
+            pass
+
+        started = []
+
+        def interrupted(process, *_args, **_options):
+            started.append(process)
+            self.addCleanup(process.kill)
+            raise Stop
+        with mock.patch.object(subprocess.Popen, "communicate", autospec=True, side_effect=interrupted), self.assertRaises(Stop):
+            self.fake("exec sleep 30").fetch()
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].returncode)
+
     def test_saved_old_value_is_a_failure(self):
         """通信できないと、Claude Code は最大 60 分前の値を、印を付けずに返す。"""
         with self.assertRaises(UsageError) as raised:
