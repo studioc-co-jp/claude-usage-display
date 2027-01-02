@@ -91,7 +91,7 @@ Codex・Claude・Antigravity の週の枠を、3 つのリングで並べる画�
 - 色はほかの画面と同じで、80% 以上はオレンジ、90% 以上は赤です
 - `--icons` のフォルダに `claude.png`・`codex.png`・`antigravity.png` があれば、名前の左に出します
 - Codex の枠は、Codex のコマンド（`codex app-server`）の [`account/rateLimits/read`](https://developers.openai.com/codex/app-server) で読みます。会話を始めないので、枠は使いません。このプログラムは OpenAI の API を直接呼ばず、Codex のログイン情報も読みません。コマンドは、PATH・Homebrew・ChatGPT のアプリの中の順に探します（`--codex` で指定できます）
-- Codex の枠の長さは契約で変わります。ChatGPT Plus は 5 時間と週で、画面には週を出します。無料のプランは 30 日の枠だけだったので、「月間」と出します（2027-01-03、codex-cli 0.180.0-alpha.5.1 で確認）。Plus の枠は [ChatGPT と共通](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)です。**5 時間の枠を使い切って止まっていても、この画面では分かりません**
+- Codex の枠の長さは契約で変わります。ChatGPT Plus は 5 時間と週で、画面には週を出します。無料のプランは 30 日の枠だけだったので、名前の右に「月間」と出します（週の枠のときは何も添えません）（2027-01-03、codex-cli 0.180.0-alpha.5.1 で確認）。Plus の枠は [ChatGPT と共通](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)です。**5 時間の枠を使い切って止まっていても、この画面では分かりません**
 - Antigravity は Gemini のモデルのグループの週の枠です（次の「Antigravity の Gemini の枠も出す」の注意が、そのまま当てはまります）
 - 右上の時刻は、Claude の値が取れた時刻です。Codex は Claude と同じ間隔（`--interval`）、Antigravity は `--gemini-interval` の間隔で取ります
 - どれかの取得に失敗したら、60 秒後に 1 度取り直します。それでも失敗したら、見出しに「Codex: ログインしていません」のように出し、前回の値は残します

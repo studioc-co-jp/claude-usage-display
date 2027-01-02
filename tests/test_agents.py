@@ -50,25 +50,26 @@ class AgentsTest(unittest.TestCase):
                 words = [t for t, _box in texts]
                 self.assertEqual([w for w in words if w in agents.NAMES], ["Codex", "Claude", "Antigravity"])
                 self.assertEqual([w for w in words if w in ("83", "62", "93", "7", "11")], ["62", "83", "93"])
-                self.assertEqual(words.count("週次"), 3)
+                self.assertNotIn("週次", words)
 
-    def test_the_length_of_the_codex_window_is_shown(self):
+    def test_the_length_of_the_codex_window_is_shown_only_when_it_is_not_a_week(self):
         _image, texts = self.drawn(claude(), NOW, codex=codex(1, "月間"), gemini=gemini())
-        self.assertEqual([t for t, _box in texts if t in ("週次", "月間")], ["月間", "週次", "週次"])
+        self.assertEqual([t for t, _box in texts if t in ("週次", "月間")], ["月間"])
 
     def test_every_name_row_stays_inside_its_column(self):
         for size in SIZES:
             for marks in (icons(), {}):
                 layout = gauge.layout_for(size)
-                _image, texts = self.drawn(claude(), NOW, size=size, codex=codex(), gemini=gemini(), icons=marks)
-                rows = [box for t, box in texts if t in agents.NAMES or t == "週次"]
-                for index in range(3):
+                _image, texts = self.drawn(claude(), NOW, size=size, codex=codex(1, "月間"), gemini=gemini(), icons=marks)
+                names = [box for t, box in texts if t in agents.NAMES]
+                (period,) = [box for t, box in texts if t == "月間"]
+                self.assertLess(names[0][2], period[0])
+                self.assertLessEqual(period[2], gauge.card_box(0, layout)[2])
+                for index, name in enumerate(names):
                     left, _top, right, _bottom = gauge.card_box(index, layout)
-                    name, period = rows[index * 2:index * 2 + 2]
                     with self.subTest(size=size, icons=bool(marks), index=index):
                         self.assertGreaterEqual(name[0], left)
-                        self.assertLessEqual(period[2], right)
-                        self.assertLess(name[2], period[0])
+                        self.assertLessEqual(name[2], right)
 
     def test_icons_are_left_of_the_names(self):
         for size in SIZES:

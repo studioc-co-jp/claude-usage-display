@@ -3,8 +3,8 @@
 2027-01-03、ユーザーが見本の 3 案（横棒 3 段・リング 3 つ・Claude を大きく）からリングを選び、名前の左にそれぞれの
 アイコンを出すよう指示した。並びもユーザーの指示（``docs/handover.md`` §4-46）。リングと下の行はゲージ型の画面（``gauge.render``）のまま。
 
-- 名前の右に、枠の長さ（週次）を小さい灰色で添える。Codex は契約で枠の長さが変わる（無料のプランは月間だけ）ので、
-  応答にあった長さを出す
+- 名前の右に「週次」は出さない（2027-01-03 ユーザーの指示）。Codex は契約で枠の長さが変わる（無料のプランは月間だけ）
+  ので、週次でないときだけ、応答にあった長さを小さい灰色で添える
 - Antigravity は「Gemini Models」のグループの週の枠。画像生成の枠は ``agy`` の応答に無い
 - 見出しの時刻は Claude の値が取れた時刻。Codex は同じ間隔、Antigravity はそれより長い間隔で取る（``--gemini-interval``）
 - どれかの取得に失敗したら、見出しに、どれが失敗したかと理由を出す。値は前に取れたものを残す
@@ -22,6 +22,7 @@ from .render import SMALL_WEIGHT, font
 from .usage import Meter, Snapshot
 
 TITLE = "AI の利用枠"
+WEEKLY = "週次"
 NAMES = ("Codex", "Claude", "Antigravity")  # 左から順
 ICONS = ("codex", "claude", "antigravity")
 # 名前の行の寸法（3.5 インチ。カードの中身の倍率を掛ける。5.2 インチでは名前 40・枠の長さ 28・アイコンの高さ 46 ピクセル）
@@ -62,7 +63,8 @@ def _name_row(image: Image.Image, draw: ImageDraw.ImageDraw, layout: gauge.Layou
         image.paste(mark, (round(x), round(baseline - layout.cpx(ICON_RAISE) * scale - mark.height / 2)), mark)
         x += mark.width + gap
     draw.text((x, baseline), name, font=name_font, fill=LABEL, anchor="ls")
-    draw.text((x + name_width + gap, baseline), period, font=period_font, fill=SECONDARY, anchor="ls")
+    if period:
+        draw.text((x + name_width + gap, baseline), period, font=period_font, fill=SECONDARY, anchor="ls")
 
 
 def render(snapshot: Snapshot | None, now: datetime, status: str | None = None, labels: tuple[str, ...] = (),
@@ -79,7 +81,7 @@ def render(snapshot: Snapshot | None, now: datetime, status: str | None = None, 
     # どれも NAMES の順
     meters = (codex.meters[0] if codex else nothing, snapshot.meters[1] if snapshot else nothing,
               gemini.meters[1] if gemini else nothing)
-    periods = (meters[0].label, "週次", "週次")
+    periods = ("" if meters[0].label == WEEKLY else meters[0].label, "", "")
     sources = (codex, snapshot, gemini)
     failures = [(i, reason) for i, reason in enumerate((codex_status, status, gemini_status)) if reason]
     message = header_status([(NAMES[i], reason) for i, reason in failures])

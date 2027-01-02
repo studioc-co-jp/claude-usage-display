@@ -785,7 +785,7 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 
 ### 4-46. 5.2 インチに Codex・Claude・Antigravity の週の枠を並べた（2027-01-03）
 
-- ユーザーの指示。見本の 3 案（横棒 3 段・リング 3 つ・Claude を大きく）からリング 3 つを選び、名前の左にそれぞれのアイコンを出すことにした。並びは、左から Codex・Claude・Antigravity（同じ日のユーザーの指示）。`--theme agents`（`agents.py`）。Fable の週次は、この画面には出ない。色の条件は変えていない（80% からオレンジ、90% から赤）
+- ユーザーの指示。見本の 3 案（横棒 3 段・リング 3 つ・Claude を大きく）からリング 3 つを選び、名前の左にそれぞれのアイコンを出すことにした。並びは、左から Codex・Claude・Antigravity。名前の右の「週次」は出さない（どちらも同じ日のユーザーの指示）。Codex の枠が週次でないときだけ、「月間」などと添える。`--theme agents`（`agents.py`）。Fable の週次は、この画面には出ない。色の条件は変えていない（80% からオレンジ、90% から赤）
 - **Codex**（`codex_cli.py`）: `codex` のコマンドは、ChatGPT のアプリの中（`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`）にある。`codex app-server` に `initialize`・`initialized`・`account/rateLimits/read` を送ると枠が返る（[公式の文書](https://developers.openai.com/codex/app-server)。コマンドの説明では experimental）。codex-cli 0.180.0-alpha.5.1 で確かめたこと:
   - 無料のプランでは `primary` が 30 日（43200 分）だけで、`secondary` は null だった。同じ日に Plus へ変えると、`primary` が 5 時間（300 分）、`secondary` が 1 週間（10080 分）になった。位置ではなく長さで選ぶ
   - Plus の枠は 5 時間と週の 2 つで、ChatGPT と共通（[公式のヘルプ](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)）。画面には週だけを出すので、5 時間の枠を使い切って止まっていることは分からない
