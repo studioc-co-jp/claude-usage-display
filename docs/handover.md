@@ -777,16 +777,22 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
   - 直した版をもう一度点検し（10 回目）、動きを壊す不具合は無かった。軽い 3 点（後始末の待ち方・この文書の 1 文・テストの時間の余裕）を直した
   - その 3 点も別のエージェントが点検し（11 回目。2027-01-02）、直す価値のある不具合は無かった。終了の合図の道筋にテストが無かったので足した
 
+### 4-45. 5.2 インチに利用枠、3.5 インチの 1 台目にサーバーの状態を出すよう、入れ替えた（2027-01-03）
+
+- ユーザーの指示。2026-11-03 の入れ替え（§4-25）の逆で、コードは変えず、自動起動の登録だけを変えた（§5 の「登録」）。明るさは、それぞれのディスプレイでそれまで使っていた値（5.2 インチ 40%・3.5 インチ 35%）のまま。この Mac の状態の画面は変えていない
+- 利用枠は同じ画面（`--theme pace`）を 1280×720 で描く。サーバーの状態は 3.5 インチの横置き（`monitor_screen.LANDSCAPE`）になり、名前の下は「使用量/容量」ではなく「しきい値」になる。赤・注意の条件、件数（画面に出さず、多ければ赤にする）は変わらない
+- 5.2 インチのサーバーの状態の配置（`LANDSCAPE_LARGE`）は残してある。戻すときは §4-25 の登録を使う（3.5 インチの明るさは 35）
+
 ## 5. いまの登録と、残っていること
 
 終えた作業の記録は `docs/setup-history.md` に移した（2026-12-24）。この文書のほかの節にある「§5-6」「§5 の 12」などは、そこの番号を指す。
 
-### 登録（2026-11-03 から）
+### 登録（2027-01-03 から）
 
 挿す端子を変えると USB の位置が変わり、3.5 インチの画面は出なくなる。`probe` で位置を見て登録し直す。コードを変えたときは `launchctl kickstart -k gui/$(id -u)/<ラベル>` で起動し直し、ログに「ディスプレイに接続しました」が出ることを確かめる。
 
-- 5.2 インチ（サーバーの状態。ラベルの末尾 `.monitor`）: `scripts/install-launch-agent.sh --monitor --device 5.2 --brightness 40`
-- 3.5 インチ 1 台目 `0x00120000`（利用枠）: `scripts/install-launch-agent.sh --device 3.5 --location 0x00120000 --brightness 35 --icons "$HOME/Library/Application Support/claude-usage-display/icons" --theme pace`
+- 5.2 インチ（利用枠）: `scripts/install-launch-agent.sh --device 5.2 --brightness 40 --icons "$HOME/Library/Application Support/claude-usage-display/icons" --theme pace`
+- 3.5 インチ 1 台目 `0x00120000`（サーバーの状態。ラベルの末尾 `.monitor`）: `scripts/install-launch-agent.sh --monitor --device 3.5 --location 0x00120000 --brightness 35`
 - 3.5 インチ 2 台目 `0x01120000`（この Mac の状態。ラベルの末尾 `.local`）: `scripts/install-launch-agent.sh --local --brightness 35 --flip --location 0x01120000 --logo "$HOME/Library/Application Support/claude-usage-display/icons/apple.png"`
 
 ### 残っていること
