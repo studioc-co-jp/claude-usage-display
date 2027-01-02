@@ -27,14 +27,16 @@ LANDSCAPE_HEADER = encode_command(Command.DISPLAY_BITMAP, 0, 0, 479, 319)
 def setUpModule():
     """差し替えを忘れたテストが、本物の利用枠の API・Keychain・claude に触れないようにする（2026-12-27 に API を数回呼んだ）。"""
     for target in ("claude_usage_display.usage.read_access_token", "claude_usage_display.usage.fetch_raw",
-                   "claude_usage_display.claude_cli.find_claude"):
+                   "claude_usage_display.claude_cli.find_claude", "claude_usage_display.codex_cli.find_codex",
+                   "claude_usage_display.antigravity.find_agy"):
         patcher = mock.patch(target, side_effect=AssertionError(f"本物を呼ぼうとしました: {target}"))
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
 
 
 def make_args(**overrides):
-    values = dict(model="Fable", brightness=30, flip=False, interval=120, save_png=None, theme="gauge", device="auto", source="api")
+    values = dict(model="Fable", brightness=30, flip=False, interval=120, save_png=None, theme="gauge", device="auto", source="api",
+                  gemini_interval=900)
     values.update(overrides)
     return argparse.Namespace(**values)
 
@@ -225,25 +227,58 @@ class RunnerTest(unittest.TestCase):
 
     def test_gemini_has_its_own_interval_and_stops_for_good_on_permanent_errors(self):
         runner = cli.Runner(make_args(gemini=True, gemini_interval=900))
-        runner.gemini_reader = reader = mock.Mock()
-        reader.fetch.side_effect = [snapshot(), cli.AntigravityError("Antigravity にログインしていません"),
+        runner.gemini.reader = reader = mock.Mock()
+        signed_out = cli.AntigravityError("Antigravity にログインしていません")
+        reader.fetch.side_effect = [snapshot(), signed_out, signed_out, snapshot(),
                                     cli.AntigravityError("agy が /usage を命令として扱いませんでした", permanent=True)]
-        with mock.patch.object(cli.time, "monotonic", side_effect=[0.0, 10.0, 500.0, 1000.0, 1010.0, 2000.0, 99999.0]), \
-                self.assertLogs(cli.log, "WARNING") as logs:
-            for _ in range(5):
-                runner._fetch_gemini_if_due()
-        self.assertEqual(reader.fetch.call_count, 3)
+        clock = mock.Mock(return_value=0.0)
+        steps = [(0, 900, None), (899, 900, None), (900, 960, None),  # 1 度目の失敗は画面に出さず、60 秒後に取り直す
+                 (960, 1260, "Antigravity にログインしていません"), (1260, 2160, None),
+                 (2160, float("inf"), "agy が /usage を命令として扱いませんでした"), (99999, float("inf"), "agy が /usage を命令として扱いませんでした")]
+        with mock.patch.object(cli.time, "monotonic", clock), self.assertLogs(cli.log, "INFO") as logs:
+            for at, next_fetch, status in steps:
+                clock.return_value = float(at)
+                runner._fetch_extra_if_due()
+                self.assertEqual((runner.gemini.next_fetch, runner.gemini.status), (next_fetch, status), at)
+        self.assertEqual(reader.fetch.call_count, 5)
         self.assertEqual([r.getMessage() for r in logs.records], [
+            "Gemini を取得できないため 60 秒後に取り直します（Antigravity にログインしていません）",
             "Gemini の取得に失敗しました: Antigravity にログインしていません",
+            "Gemini の取得が戻りました",
             "Gemini の取得に失敗しました: agy が /usage を命令として扱いませんでした",
             "Gemini の取得をやめます（起動し直すまで）",
         ])
-        self.assertEqual(runner.next_gemini, float("inf"))
-        self.assertIsNotNone(runner.gemini)  # 前に取れた値は残す
+        self.assertIsNotNone(runner.gemini.snapshot)  # 前に取れた値は残す
+
+    def test_three_services_are_fetched_one_at_a_time_and_drawn_together(self):
+        runner = cli.Runner(make_args(theme="agents", interval=300, gemini_interval=900))
+        later = datetime.now(timezone.utc) + timedelta(days=3)
+        week = Snapshot((Meter("週次", 40, later),), datetime.now(timezone.utc))
+        runner.codex.reader = mock.Mock(**{"fetch.return_value": week})
+        runner.gemini.reader = mock.Mock(**{"fetch.return_value": snapshot()})
+        runner._fetch_extra_if_due()
+        self.assertEqual((runner.codex.reader.fetch.call_count, runner.gemini.reader.fetch.call_count), (1, 0))
+        self.assertEqual(runner._seconds_to_wait(), 1.0)  # Antigravity は、描いた後の次の回に取る
+        runner._fetch_extra_if_due()
+        runner._fetch_extra_if_due()
+        self.assertEqual((runner.codex.reader.fetch.call_count, runner.gemini.reader.fetch.call_count), (1, 1))
+        runner.codex.status = "ログインしていません"
+        with mock.patch.object(cli.agents, "render", wraps=cli.agents.render) as draw:
+            self.assertEqual(runner._draw((1280, 720)).size, (1280, 720))
+        self.assertEqual(draw.call_args.kwargs["codex"].meters[0].percent, 40)
+        self.assertEqual(draw.call_args.kwargs["codex_status"], "ログインしていません")
+        runner.codex.snapshot = Snapshot((Meter("週次", 40, later - timedelta(days=4)),), later)  # リセットを過ぎた
+        with mock.patch.object(cli.agents, "render", wraps=cli.agents.render) as draw:
+            runner._draw((1280, 720))
+        self.assertIsNone(draw.call_args.kwargs["codex"].meters[0].percent)
+
+    def test_other_themes_do_not_ask_codex_or_antigravity(self):
+        for theme in ("gauge", "pace", "classic"):
+            self.assertEqual(cli.Runner(make_args(theme=theme)).extras, [])
 
     def test_gemini_screen_is_drawn_when_enabled(self):
         runner = cli.Runner(make_args(gemini=True, gemini_interval=900))
-        runner.gemini_reader = mock.Mock(**{"fetch.return_value": snapshot()})
+        runner.gemini.reader = mock.Mock(**{"fetch.return_value": snapshot()})
         transport = StopAfterFrames(runner)
         draw = mock.Mock(wraps=cli.gauge.render_with_gemini)
         with mock.patch.object(cli.UsbTransport, "open", return_value=transport), \
@@ -913,7 +948,7 @@ class ArgumentsTest(unittest.TestCase):
         for argv in (["run", "--brightness", "101"], ["run", "--brightness", "-1"],
                      ["test-pattern", "--brightness", "101"], ["run", "--interval", "59"],
                      ["run", "--theme", "unknown"], ["run", "--gemini-interval", "299"],
-                     ["run", "--gemini", "--theme", "classic"], ["preview", "--gemini", "--theme", "classic"],
+                     ["run", "--gemini", "--theme", "classic"], ["run", "--gemini", "--theme", "agents"], ["preview", "--gemini", "--theme", "classic"],
                      ["run", "--away-minutes", "-1"], ["run", "--away-minutes", "1441"]):
             with self.subTest(argv=argv), mock.patch.object(cli, "cmd_run") as run, \
                     mock.patch.object(cli, "cmd_test_pattern") as test_pattern, mock.patch("sys.stderr"):

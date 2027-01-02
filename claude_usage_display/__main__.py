@@ -12,7 +12,8 @@
 USB の位置（--location。probe が出す）で分ける（ID もシリアル番号も同じため）。
 
 run と preview に --gemini を付けると、Antigravity の Gemini の枠（antigravity.py）も下の段に出す。
---icons で、見出しに出すアイコン（claude.png・gemini.png）のフォルダを指定する（ロゴはリポジトリに入れない）。
+--theme agents は、Codex（codex_cli.py）・Claude・Antigravity の週の枠を 3 つのリングで並べる（agents.py）。
+--icons で、画面に出すアイコン（claude.png・codex.png など）のフォルダを指定する（ロゴはリポジトリに入れない）。
 """
 
 from __future__ import annotations
@@ -32,10 +33,11 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import gauge, local_monitor, monitor_screen, pace, render
+from . import agents, gauge, local_monitor, monitor_screen, pace, render
 from .antigravity import LABELS as GEMINI_LABELS
 from .antigravity import AntigravityError, AntigravityReader
 from .claude_cli import ClaudeReader
+from .codex_cli import CodexError, CodexReader
 from .presence import DEFAULT_AWAY_MINUTES, POLL_SECONDS, Presence
 from .render import render_test_pattern
 from .server_monitor import (Assessment, AwsReader, ConfigError, CounterValue, FetchError, Incident, MetricValue, MonitorConfig,
@@ -54,6 +56,7 @@ SAVED_USAGE = Path.home() / "Library/Caches/claude-usage-display/usage.json"  # 
 STUCK_SECONDS = 600  # 常駐の処理がこの秒数進まなければ、固まったとみなして終了する（launchd が起動し直す）
 RETRY_SECONDS = 5  # 利用枠の取得で通信に失敗したとき、1 度だけすぐに取り直すまでの秒数
 USAGE_INTERVAL = 300  # 利用枠の取得の間隔（秒）。2026-12-27 に 120 から延ばした（HTTP 429 を減らすため。docs/handover.md §4-43）
+EXTRA_RETRY_SECONDS = 60  # Claude 以外の枠の取得に失敗したとき、1 度だけ、画面に出さずに取り直すまでの秒数
 TRANSIENT_INTERVAL = 30  # 取り直しても通信できない間の、取得の間隔（秒）。次の取得まで待つと、戻った後も「通信できません」が残る
 DEVICE_IDS ="・".join([f"{TURZX_VID:04x}:{pid:04x}" for pid in TURZX_MODELS] + [f"{VID:04x}:{PID:04x}"])
 
@@ -138,8 +141,8 @@ def _classic(snapshot, now, status=None, labels=("5時間", "週次", "Fable週�
 
 
 # 画面のデザイン。classic は最初に作った横棒の画面。pace は利用枠の 2 つ（いまは Fable週次・週次）を太い横棒で出す
-# 5.2 インチ向けの画面（2026-11-03）。どれも size=(幅, 高さ) を受け取る
-THEMES = {"gauge": gauge.render, "classic": _classic, "pace": pace.render}
+# 5.2 インチ向けの画面（2026-11-03）。agents は Codex・Claude・Antigravity の週の枠を並べる画面（2027-01-03）。どれも size=(幅, 高さ) を受け取る
+THEMES = {"gauge": gauge.render, "classic": _classic, "pace": pace.render, "agents": agents.render}
 
 
 # 利用枠の値の取り方。cli は Claude Code 自身のコマンド（claude_cli.py）。api は公式に説明されていない API を、ログイン用の
@@ -166,11 +169,24 @@ def _demo_gemini(now: datetime) -> Snapshot:
     ), now - timedelta(minutes=4))
 
 
+def _demo_codex(now: datetime) -> Snapshot:
+    return Snapshot((Meter("週次", 62, now + timedelta(days=3, hours=14)),), now)
+
+
+def _fetch_extra(name: str, fetch) -> tuple[Snapshot | None, str | None]:
+    """Claude 以外の枠を 1 度だけ取る（preview 用）。値か、失敗の理由を返す。"""
+    try:
+        return fetch(), None
+    except (AntigravityError, CodexError) as e:
+        print(f"{name} の取得に失敗しました: {_with_detail(e)}", file=sys.stderr)
+        return None, e.message
+
+
 def cmd_preview(args) -> int:
     now = datetime.now(timezone.utc)
     size = SIZES[args.size]
     labels = meter_labels(args.model)
-    snapshot = status = gemini = gemini_status = None
+    snapshot = status = None
     if args.demo:
         snapshot = _demo_snapshot(now, args.model)
     else:
@@ -179,19 +195,19 @@ def cmd_preview(args) -> int:
         except UsageError as e:
             status = e.message
             print(f"取得に失敗しました: {e.message}", file=sys.stderr)
-    if args.gemini:
-        if args.demo:
-            gemini = _demo_gemini(now)
-        else:
-            try:
-                gemini = AntigravityReader(args.agy).fetch(now)
-            except AntigravityError as e:
-                gemini_status = e.message
-                print(f"Gemini の取得に失敗しました: {e.message}", file=sys.stderr)
+    three = args.theme == "agents"
+    gemini = codex = (None, None)
+    if args.gemini or three:
+        gemini = (_demo_gemini(now), None) if args.demo else _fetch_extra("Gemini", AntigravityReader(args.agy).fetch)
+    if three:
+        codex = (_demo_codex(now), None) if args.demo else _fetch_extra("Codex", CodexReader(args.codex).fetch)
     icons = gauge.load_icons(args.icons) if args.icons else {}
     if args.gemini:
-        image = gauge.render_with_gemini(snapshot, gemini, now, status, gemini_status, labels, GEMINI_LABELS,
+        image = gauge.render_with_gemini(snapshot, gemini[0], now, status, gemini[1], labels, GEMINI_LABELS,
                                          size=size, icons=icons)
+    elif three:
+        image = agents.render(snapshot, now, status, size=size, icons=icons, codex=codex[0], gemini=gemini[0],
+                              codex_status=codex[1], gemini_status=gemini[1])
     else:
         image = THEMES[args.theme](snapshot, now, status, labels, size=size, **({"icons": icons} if icons else {}))
     image.save(args.output)
@@ -288,9 +304,10 @@ def _duration(elapsed: timedelta) -> str:
     return f"{minutes} 分 {seconds} 秒" if minutes else f"{seconds} 秒"
 
 
-def _with_detail(error: UsageError | FetchError) -> str:
+def _with_detail(error) -> str:
     """ログに残す失敗の説明（画面に出す文言と、あれば補足）。"""
-    return f"{error.message}（{error.detail}）" if error.detail else error.message
+    detail = getattr(error, "detail", None)
+    return f"{error.message}（{detail}）" if detail else error.message
 
 
 class _Stopping(BaseException):
@@ -478,6 +495,44 @@ class _Resident:
                 return
 
 
+class _Extra:
+    """Claude 以外の枠（Antigravity の Gemini・Codex）の取得。Claude とは別の間隔で取る。"""
+
+    def __init__(self, name: str, reader, interval: float):
+        self.name, self.reader, self.interval = name, reader, interval
+        self.snapshot: Snapshot | None = None
+        self.status: str | None = None
+        self.next_fetch = 0.0
+        self.retried = False  # 失敗の後、画面に出さない取り直しを済ませたか（取得が戻るまで 1 度だけ）
+
+    def due(self) -> bool:
+        return time.monotonic() >= self.next_fetch
+
+    def fetch(self) -> None:
+        try:
+            self.snapshot = self.reader.fetch()
+        except (AntigravityError, CodexError) as e:
+            if e.permanent:
+                log.warning("%s の取得に失敗しました: %s", self.name, _with_detail(e))
+                log.warning("%s の取得をやめます（起動し直すまで）", self.name)
+                self.status, self.next_fetch = e.message, math.inf
+                return
+            if not self.retried:
+                self.retried = True
+                log.info("%s を取得できないため %d 秒後に取り直します（%s）", self.name, EXTRA_RETRY_SECONDS, _with_detail(e))
+                self.next_fetch = time.monotonic() + EXTRA_RETRY_SECONDS
+                return
+            if e.message != self.status:
+                log.warning("%s の取得に失敗しました: %s", self.name, _with_detail(e))
+            self.status = e.message
+            self.next_fetch = time.monotonic() + min(self.interval, USAGE_INTERVAL)
+            return
+        if self.status:
+            log.info("%s の取得が戻りました", self.name)
+        self.status, self.retried = None, False
+        self.next_fetch = time.monotonic() + self.interval
+
+
 class Runner(_Resident):
     def __init__(self, args):
         self.args = args
@@ -496,11 +551,12 @@ class Runner(_Resident):
         self.icon_files: tuple | None = None  # 読んだときのアイコンのファイル（名前・更新の時刻・大きさ）
         self.icons_missing = False
         self._watch_icons()
-        # Gemini（Antigravity）の枠。agy の実行に約 6 秒かかるので、Claude とは別の長い間隔で取る
-        self.gemini_reader = AntigravityReader(getattr(args, "agy", None)) if getattr(args, "gemini", False) else None
-        self.gemini: Snapshot | None = None
-        self.gemini_status: str | None = None
-        self.next_gemini = 0.0
+        three = args.theme == "agents"
+        self.codex = _Extra("Codex", CodexReader(getattr(args, "codex", None)), args.interval) if three else None
+        # agy の実行に約 6 秒かかるので、Claude とは別の長い間隔で取る
+        self.gemini = (_Extra("Gemini", AntigravityReader(getattr(args, "agy", None)), args.gemini_interval)
+                       if three or getattr(args, "gemini", False) else None)
+        self.extras = [extra for extra in (self.codex, self.gemini) if extra]
         self._setup_display()
 
     def _restore(self) -> None:
@@ -599,30 +655,24 @@ class Runner(_Resident):
             log.info("5 時間の枠が応答に戻りました")
         self.session_missing = missing
 
-    def _fetch_gemini_if_due(self) -> None:
-        if self.gemini_reader is None or time.monotonic() < self.next_gemini:
-            return
-        try:
-            self.gemini = self.gemini_reader.fetch()
-            if self.gemini_status:
-                log.info("Gemini の取得が戻りました")
-            self.gemini_status = None
-        except AntigravityError as e:
-            if e.message != self.gemini_status:
-                log.warning("Gemini の取得に失敗しました: %s", e.message)
-            self.gemini_status = e.message
-            if e.permanent:
-                log.warning("Gemini の取得をやめます（起動し直すまで）")
-                self.next_gemini = math.inf
+    def _fetch_extra_if_due(self) -> None:
+        """時刻の来た枠を 1 つだけ取る（続けて取ると、席に戻ったときに画面の描き直しが遅れる。残りは次の回に取る）。"""
+        for extra in self.extras:
+            if extra.due():
+                extra.fetch()
                 return
-        self.next_gemini = time.monotonic() + self.args.gemini_interval
 
     def _draw(self, size: tuple[int, int]) -> Image.Image:
         now = datetime.now(timezone.utc)
         snapshot = render.current(self.snapshot, now)
         labels = meter_labels(self.args.model)
-        if self.gemini_reader is not None:
-            return gauge.render_with_gemini(snapshot, render.current(self.gemini, now), now, self.status, self.gemini_status, labels,
+        gemini = render.current(self.gemini.snapshot, now) if self.gemini else None
+        if self.codex:
+            return agents.render(snapshot, now, self.status, size=size, icons=self.icons,
+                                 codex=render.current(self.codex.snapshot, now), gemini=gemini,
+                                 codex_status=self.codex.status, gemini_status=self.gemini.status)
+        if self.gemini:
+            return gauge.render_with_gemini(snapshot, gemini, now, self.status, self.gemini.status, labels,
                                             GEMINI_LABELS, size=size, icons=self.icons)
         extra = {"icons": self.icons} if self.icons else {}
         return THEMES[self.args.theme](snapshot, now, self.status, labels, size=size, **extra)
@@ -630,7 +680,7 @@ class Runner(_Resident):
     def _seconds_to_wait(self) -> float:
         now = datetime.now()
         to_next_minute = 60 - now.second - now.microsecond / 1_000_000 + 0.5
-        to_next_fetch = min(self.next_fetch, self.next_gemini if self.gemini_reader else math.inf) - time.monotonic()
+        to_next_fetch = min([self.next_fetch] + [extra.next_fetch for extra in self.extras]) - time.monotonic()
         return max(1.0, min(to_next_minute, to_next_fetch))
 
     def loop(self) -> int:
@@ -648,7 +698,7 @@ class Runner(_Resident):
             if not self._unblank("操作が戻った"):
                 continue
             self._interruptibly(self._fetch_if_due)
-            self._interruptibly(self._fetch_gemini_if_due)
+            self._interruptibly(self._fetch_extra_if_due)
             if self.stop.is_set():
                 break
             self._watch_icons()
@@ -950,7 +1000,8 @@ def main(argv: list[str] | None = None) -> int:
     preview.set_defaults(func=cmd_preview)
 
     theme_help = (f"画面のデザイン（既定: {DEFAULT_THEME}。classic は横棒の画面、"
-                  "pace は利用枠の 2 つを太い横棒で出す 5.2 インチ向けの画面）")
+                  "pace は利用枠の 2 つを太い横棒で出す 5.2 インチ向けの画面、"
+                  "agents は Codex・Claude・Antigravity の週の枠を並べる画面）")
     preview.add_argument("--theme", choices=THEMES, default=DEFAULT_THEME, help=theme_help)
 
     def add_gemini_options(p) -> None:
@@ -959,10 +1010,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--gemini", action="store_true",
                        help="Antigravity の Gemini の枠も出す（下の段。ゲージ型の画面だけ）")
         p.add_argument("--agy", help="agy（Antigravity の CLI）のパス（既定: PATH と /opt/homebrew/bin などから探す）")
+        p.add_argument("--codex", help="codex（Codex の CLI）のパス（既定: PATH と ChatGPT のアプリの中などから探す）")
         p.add_argument("--source", choices=SOURCES, default=SOURCES[0],
                        help="利用枠の値の取り方（既定: cli は Claude Code の claude -p /usage。api はログイン用のトークンで"
                             "利用枠の API を直接呼ぶ。README「規約上の位置づけ」を読んでから使う）")
-        p.add_argument("--icons", help="見出しに出すアイコン（claude.png・gemini.png）のフォルダ")
+        p.add_argument("--icons", help="画面に出すアイコン（claude.png・codex.png・antigravity.png・gemini.png）のフォルダ")
 
     add_gemini_options(preview)
 

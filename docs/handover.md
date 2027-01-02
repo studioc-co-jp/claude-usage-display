@@ -783,6 +783,19 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 - 利用枠は同じ画面（`--theme pace`）を 1280×720 で描く。サーバーの状態は 3.5 インチの横置き（`monitor_screen.LANDSCAPE`）になり、名前の下は「使用量/容量」ではなく「しきい値」になる。赤・注意の条件、件数（画面に出さず、多ければ赤にする）は変わらない
 - 5.2 インチのサーバーの状態の配置（`LANDSCAPE_LARGE`）は残してある。戻すときは §4-25 の登録を使う（3.5 インチの明るさは 35）
 
+### 4-46. 5.2 インチに Codex・Claude・Antigravity の週の枠を並べた（2027-01-03）
+
+- ユーザーの指示。見本の 3 案（横棒 3 段・リング 3 つ・Claude を大きく）からリング 3 つを選び、名前の左にそれぞれのアイコンを出すことにした。並びは、左から Codex・Claude・Antigravity（同じ日のユーザーの指示）。`--theme agents`（`agents.py`）。Fable の週次は、この画面には出ない。色の条件は変えていない（80% からオレンジ、90% から赤）
+- **Codex**（`codex_cli.py`）: `codex` のコマンドは、ChatGPT のアプリの中（`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`）にある。`codex app-server` に `initialize`・`initialized`・`account/rateLimits/read` を送ると枠が返る（[公式の文書](https://developers.openai.com/codex/app-server)。コマンドの説明では experimental）。codex-cli 0.180.0-alpha.5.1 で確かめたこと:
+  - 無料のプランでは `primary` が 30 日（43200 分）だけで、`secondary` は null だった。同じ日に Plus へ変えると、`primary` が 5 時間（300 分）、`secondary` が 1 週間（10080 分）になった。位置ではなく長さで選ぶ
+  - Plus の枠は 5 時間と週の 2 つで、ChatGPT と共通（[公式のヘルプ](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)）。画面には週だけを出すので、5 時間の枠を使い切って止まっていることは分からない
+  - 1 回 0.7〜1 秒。launchd と同じ最小の環境でも動く。標準入力を閉じるとすぐに終わり、時間切れの後もプロセスは残らない。3 回読んでも、Codex 自身のログ（`~/.codex/logs_2.sqlite`）の行は増えなかった
+  - ログインしていないと、エラー -32600「codex account authentication required to read rate limits」が返る
+- **Antigravity**: 2026-10-13 に表示をやめていた枠（§4-10）を、週次だけ戻した。画像生成の枠は、今も応答に無い。agy 1.6.4 の週の枠は、残りが 1 のままでも動かないリセット時刻（1/7 15:06）を返したので、「使用 0% ならリセットを出さない」をやめ、「取得した時刻＋枠の長さ」と 5 分以内で一致するときだけ出さないようにした
+- 取得は 1 回に 1 つずつ行う（席に戻ったときの描き直しを遅らせない）。Claude 以外は、失敗したら 60 秒後に 1 度だけ画面に出さずに取り直し、それでも失敗したら見出しに名前つきで理由を出して、5 分ごとに取り直す（`_Extra`）。`--gemini` の画面も同じ扱いになった
+- アイコンは、Codex が ChatGPT のアプリの中の `icon-codex-dark-color.png`、Antigravity が公式サイトの `antigravity-logo.png`。この Mac のアイコンのフォルダに `codex.png`・`antigravity.png` として置いた（リポジトリには入れない）
+- 既存の画面は、変更の前後で 96 枚を比べ、1 画素も変わっていない。前の画面に戻すときは、§5 の登録の `--theme agents` を `--theme pace` にする
+
 ## 5. いまの登録と、残っていること
 
 終えた作業の記録は `docs/setup-history.md` に移した（2026-12-24）。この文書のほかの節にある「§5-6」「§5 の 12」などは、そこの番号を指す。
@@ -791,7 +804,7 @@ scripts/uninstall-launch-agent.sh                                 # 自動起動
 
 挿す端子を変えると USB の位置が変わり、3.5 インチの画面は出なくなる。`probe` で位置を見て登録し直す。コードを変えたときは `launchctl kickstart -k gui/$(id -u)/<ラベル>` で起動し直し、ログに「ディスプレイに接続しました」が出ることを確かめる。
 
-- 5.2 インチ（利用枠）: `scripts/install-launch-agent.sh --device 5.2 --brightness 40 --icons "$HOME/Library/Application Support/claude-usage-display/icons" --theme pace`
+- 5.2 インチ（Codex・Claude・Antigravity の利用枠）: `scripts/install-launch-agent.sh --device 5.2 --brightness 40 --icons "$HOME/Library/Application Support/claude-usage-display/icons" --theme agents`
 - 3.5 インチ 1 台目 `0x00120000`（サーバーの状態。ラベルの末尾 `.monitor`）: `scripts/install-launch-agent.sh --monitor --device 3.5 --location 0x00120000 --brightness 35`
 - 3.5 インチ 2 台目 `0x01120000`（この Mac の状態。ラベルの末尾 `.local`）: `scripts/install-launch-agent.sh --local --brightness 35 --flip --location 0x01120000 --logo "$HOME/Library/Application Support/claude-usage-display/icons/apple.png"`
 

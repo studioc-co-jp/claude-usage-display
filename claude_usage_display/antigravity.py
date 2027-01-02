@@ -16,8 +16,9 @@ Google の内部 API を自分で呼ばず、``agy`` に聞く。``agy`` は自�
   最新のログを指す ``cli.log`` の向きも変わる（Orca などで動いている agy のログを追いにくくなる）
 - agy は実行したフォルダを作業場所として扱うので、専用の空のフォルダで実行する
 - 使っていない枠（``remaining_fraction`` が 1）の ``reset_time`` は「取得した時刻＋枠の長さ」で、取得のたびに
-  先へずれる（2026-10-13 に確かめた。5 時間の枠はちょうど 5 時間後、週の枠はちょうど 7 日後）。
-  意味の無い時刻なので、リセット時刻は無し（画面は「--」）として扱う
+  先へずれることがある（2026-10-13 に確かめた。5 時間の枠はちょうど 5 時間後、週の枠はちょうど 7 日後）。
+  意味の無い時刻なので、リセット時刻は無し（画面は「--」）として扱う。始まっている枠は、残りが 1 のままでも
+  動かない時刻を返す（2027-01-03、agy 1.6.4 の週の枠）ので、その時刻を出す
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .usage import Meter, Snapshot
@@ -41,6 +42,8 @@ WORKDIR = Path.home() / "Library" / "Application Support" / "claude-usage-displa
 GROUP = "gemini"  # グループ名にこの語を含むもの（「Gemini Models」）
 # 画面の名前。出どころは見出しの「Antigravity」で、カードにはモデルのグループ（Gemini）を書く（2026-10-13 ユーザーが決定）
 WINDOWS = (("5h", "Gemini 5時間"), ("weekly", "Gemini 週次"))
+LENGTHS = {"5h": timedelta(hours=5), "weekly": timedelta(days=7)}
+SLIDING = timedelta(minutes=5)  # リセット時刻が「取得した時刻＋枠の長さ」とみなす差
 LABELS = tuple(label for _window, label in WINDOWS)
 ERROR_MARK = "AGY_ERROR:"
 SIGNED_OUT = ("not logged into antigravity", "not logged in", "not signed in", "not authenticated",
@@ -141,7 +144,9 @@ def parse_usage(stdout: str, stderr: str, now: datetime) -> Snapshot:
                     meters.append(Meter(label, None, None))
                     continue
                 percent = min(100.0, max(0.0, (1 - fraction) * 100))
-                resets_at = None if fraction >= 1 else _parse_time(bucket.get("reset_time"))  # 使っていない枠
+                resets_at = _parse_time(bucket.get("reset_time"))
+                if fraction >= 1 and resets_at and abs(resets_at - now - LENGTHS[window]) <= SLIDING:
+                    resets_at = None  # まだ始まっていない枠
                 meters.append(Meter(label, percent, resets_at))
             if all(m.percent is None for m in meters):
                 raise AntigravityError("Gemini の枠が応答にありません")

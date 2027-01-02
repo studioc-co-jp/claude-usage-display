@@ -43,6 +43,14 @@ class ParseTest(unittest.TestCase):
         meters = ag.parse_usage(usage_line(groups=groups), "", NOW).meters
         self.assertEqual([(round(m.percent), m.resets_at is None) for m in meters], [(0, True), (8, False)])
 
+    def test_a_window_that_has_started_keeps_its_reset_time_even_when_unused(self):
+        # 2027-01-03（agy 1.6.4）: 週の枠は残りが 1 のままでも、動かない時刻を返した
+        groups = [{"name": "Gemini Models", "buckets": [
+            {"window": "5h", "remaining_fraction": 1, "reset_time": "2026-10-11T07:00:02Z"},
+            {"window": "weekly", "remaining_fraction": 1, "reset_time": "2026-10-15T06:06:06Z"}]}]
+        meters = ag.parse_usage(usage_line(groups=groups), "", NOW).meters
+        self.assertEqual([m.resets_at for m in meters], [None, datetime(2026, 10, 15, 6, 6, 6, tzinfo=timezone.utc)])
+
     def test_a_prompt_instead_of_a_command_stops_for_good(self):
         for extra in ({"num_turns": 1}, {"conversation_id": "abc"}):
             with self.subTest(extra=extra), self.assertRaises(ag.AntigravityError) as caught:

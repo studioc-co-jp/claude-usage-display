@@ -10,7 +10,7 @@ Claude Code の利用枠 3 つ（**5 時間・週次・Fable 週次**）を、Ma
 - 取得に失敗したときは、前回の値を残したまま、上端の見出しの位置に理由をオレンジで、右にその値を取得した時刻（「16:50 時点」。今日でなければ「12/22 16:50 時点」）を出します
 - まだ値が無いときは、ゲージを灰色にして「--」を出します
 
-5.2 インチでは、Google の Antigravity の Gemini の枠（5 時間・週）も下の段に出せます（「Antigravity の Gemini の枠も出す」を参照）。
+5.2 インチでは、Google の Antigravity の Gemini の枠（5 時間・週）も下の段に出せます（「Antigravity の Gemini の枠も出す」を参照）。Codex・Claude・Antigravity の週の枠を 3 つ並べる画面もあります（`--theme agents`。「画面のデザイン」を参照）。
 
 最初に作った横棒の画面も `--theme classic` で使えます。
 
@@ -77,12 +77,24 @@ nuits_jp（NAKAMURA Atsushi）さんの X の記事「[AI専用ダッシュボ�
 
 ![5.2 インチのゲージ型の画面（見本の値）](docs/images/gauge-1280x720.png)
 
-利用枠の 2 つだけを太い横棒で出す画面（`--theme pace`）にもできます。この Mac では、3.5 インチの 1 台をこの画面にしています（5.2 インチ向けに作り、3.5 インチでは高さの比で縮めて描きます）。
+利用枠の 2 つだけを太い横棒で出す画面（`--theme pace`）にもできます。5.2 インチ向けに作り、3.5 インチでは高さの比で縮めて描きます。
 
 - 上の段が Fable の週次、下の段が全モデルの週次です（Ultra には 5 時間の枠が無く、Fable の週次の枠があるため。どの枠をどの段に出すかは `pace.ORDER`）。見出しは「Claude Code Ultra」です（`pace.TITLE`）。2 本の棒は同じ幅・同じ左端なので、棒の端の位置で 2 つを比べられます。名前は棒の真上の左、数字は右上に、同じ高さの線に載せて出します。下の行は左にリセットの日時、右に残り時間です
 - Apple の Human Interface Guidelines の [Gauges](https://developer.apple.com/design/human-interface-guidelines/gauges)（直線の容量ゲージ）を手本にしました
 
 ![Fable の週次と週次の 2 つを出す 5.2 インチの画面（見本の値）](docs/images/pace-1280x720.png)
+
+Codex・Claude・Antigravity の週の枠を、3 つのリングで並べる画面（`--theme agents`）にもできます。この Mac では、5.2 インチをこの画面にしています。
+
+![Codex・Claude・Antigravity の週の枠を並べる 5.2 インチの画面（見本の値）](docs/images/agents-1280x720.png)
+
+- 色はほかの画面と同じで、80% 以上はオレンジ、90% 以上は赤です
+- `--icons` のフォルダに `claude.png`・`codex.png`・`antigravity.png` があれば、名前の左に出します
+- Codex の枠は、Codex のコマンド（`codex app-server`）の [`account/rateLimits/read`](https://developers.openai.com/codex/app-server) で読みます。会話を始めないので、枠は使いません。このプログラムは OpenAI の API を直接呼ばず、Codex のログイン情報も読みません。コマンドは、PATH・Homebrew・ChatGPT のアプリの中の順に探します（`--codex` で指定できます）
+- Codex の枠の長さは契約で変わります。ChatGPT Plus は 5 時間と週で、画面には週を出します。無料のプランは 30 日の枠だけだったので、「月間」と出します（2027-01-03、codex-cli 0.180.0-alpha.5.1 で確認）。Plus の枠は [ChatGPT と共通](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)です。**5 時間の枠を使い切って止まっていても、この画面では分かりません**
+- Antigravity は Gemini のモデルのグループの週の枠です（次の「Antigravity の Gemini の枠も出す」の注意が、そのまま当てはまります）
+- 右上の時刻は、Claude の値が取れた時刻です。Codex は Claude と同じ間隔（`--interval`）、Antigravity は `--gemini-interval` の間隔で取ります
+- どれかの取得に失敗したら、60 秒後に 1 度取り直します。それでも失敗したら、見出しに「Codex: ログインしていません」のように出し、前回の値は残します
 
 ## 対応機種
 
@@ -141,7 +153,7 @@ python3 -m venv .venv
 
 | オプション | 使えるコマンド | 既定 | 内容 |
 |---|---|---|---|
-| `--theme gauge\|classic\|pace` | `preview`・`run` | `gauge` | 画面のデザイン。`classic` は横棒の画面、`pace` は利用枠の 2 つを太い横棒で出す画面 |
+| `--theme gauge\|classic\|pace` | `preview`・`run` | `gauge` | 画面のデザイン。`classic` は横棒の画面、`pace` は利用枠の 2 つを太い横棒で出す画面、`agents` は Codex・Claude・Antigravity の週の枠を並べる画面 |
 | `--model 名前` | `preview`・`run` | `Fable` | モデル別の週次上限を出すモデル |
 | `--device auto\|3.5\|5.2` | `test-pattern`・`run`・`monitor` | `auto` | 使うディスプレイ。`auto` は 5.2 インチを先に探す |
 | `--brightness N` | `test-pattern`・`run`・`monitor`・`local` | 30 | 明るさ（0〜100） |
@@ -152,7 +164,8 @@ python3 -m venv .venv
 | `--gemini` | `preview`・`run` | なし | Antigravity の Gemini の枠も下の段に出す（ゲージ型だけ） |
 | `--gemini-interval 秒` | `run` | 900 | Gemini の枠を取得する間隔（300 以上） |
 | `--agy パス` | `preview`・`run` | 自動 | Antigravity の CLI（`agy`）の場所。既定は PATH と `/opt/homebrew/bin`・`/usr/local/bin` から探す |
-| `--icons フォルダ` | `preview`・`run` | なし | 見出しの左に出すアイコン（`claude.png`・`gemini.png`）を置いたフォルダ（`classic` では出さない） |
+| `--codex パス` | `preview`・`run` | 自動 | Codex の CLI（`codex`）の場所。`--theme agents` で使う。既定は PATH・Homebrew・ChatGPT のアプリの中から探す |
+| `--icons フォルダ` | `preview`・`run` | なし | 画面に出すアイコン（`claude.png`・`codex.png`・`antigravity.png`・`gemini.png`）を置いたフォルダ（`classic` では出さない） |
 | `--away-minutes 分` | `run`・`monitor`・`local` | 10 | キーボード・マウスをこの分数触らなければ消灯する（焼き付き対策。0 で消灯しない。「席を離れている間の消灯」を参照） |
 | `--location 位置` | `test-pattern`・`run`・`monitor`・`local` | なし | 3.5 インチを USB の位置で選ぶ（`probe` が出す「位置 0x…」）。同じ 3.5 インチを 2 台つなぐときに使う（「この Mac の状態の画面」を参照） |
 
@@ -212,7 +225,7 @@ scripts/install-launch-agent.sh --device 5.2 --gemini            # 常駐に登�
 - Antigravity の CLI（`agy` 1.1.11 以上）を入れ、ログインしておきます。値は `agy -p /usage --output-format json` で読みます。`-p` は `agy` の、対話をせずに 1 回だけ実行するモードです。このプログラムは Google の API を直接呼ばず、Antigravity のログイン情報も読みません
 - `/usage` は、Gemini のモデルのグループと、Claude・GPT のモデルのグループのそれぞれに、5 時間と週の枠を返します。画面に出すのは Gemini のグループです
 - `/usage` に画像生成の枠はありません。Antigravity で画像を作るときの上限（週ごと）は、この画面では分かりません（2026-10-13、agy 1.3.1 で確認）
-- 使っていない枠（使用 0%）のリセット時刻は「--」にします。`/usage` は、使っていない枠のリセット時刻を「取得した時刻＋枠の長さ」で返すため、取得のたびに先へずれます（agy 1.3.1 で確認）
+- まだ始まっていない枠のリセット時刻は「--」にします。`/usage` は、その枠のリセット時刻を「取得した時刻＋枠の長さ」で返すため、取得のたびに先へずれます（agy 1.3.1 で確認）。始まっている枠は、使用 0% でも動かない時刻を返すので（agy 1.6.4 で確認）、その時刻を出します
 - `agy` 1.1.11 より古い版は、`/usage` を命令ではなくプロンプトとして扱い、枠を使ってしまいます。版が古いときは取得しません。また、応答が会話として扱われた形（`num_turns` が 1 以上など）だったときは、起動し直すまで取得をやめます
 - `agy` は実行するたびに言語サーバーを起動するため、1 回に約 6 秒かかります。そのため、取得は既定で 15 分ごとにしています（`--gemini-interval`）
 - 実行するたびに、Antigravity のフォルダ（`~/.gemini/antigravity-cli/implicit/`）に 450 バイトほどのファイルが 1 つ増えます（agy 1.3.1 で確認）。15 分ごとなら 1 日に 96 個（約 43 KB）です
@@ -327,6 +340,7 @@ scripts/install-launch-agent.sh --local --location 0x00112000                   
 | 「通信できません」（サーバーの状態と、`--source api`） | ネットワークを確かめます。つながれば次の取得で戻ります。利用枠の画面は、5 秒後に 1 度取り直しても通じないときに出し、その後は 30 秒ごとに試します。理由はログに残ります（「通信できないため 5 秒後に取り直します（…）」） |
 | 「Keychain の応答がありません」（`--source api`） | Mac が重いか、キーチェーンの許可を求める画面が出たままです。許可の画面があれば答えます。応答が戻れば、次の取得で直ります |
 | 「ログイン情報の形式が想定と違います」「ログイン情報にトークンがありません」「取得に失敗しました（HTTP …）」（`--source api`） | 1 回だけなら、次の取得で直ります。続くときは、Claude Code のログイン情報か、文書化されていない利用枠の API の形が変わっています。`git pull` で新しい版にします |
+| 「Codex: ログインしていません」「Codex: 応答がありません」など | ChatGPT のアプリか `codex login` で Codex にログインします |
 | Gemini の段の「Antigravity にログインしていません」「agy …」「Gemini の枠が応答にありません」など | `agy` を起動してログインし、`agy -p /usage` で枠が出るかを確かめます。版が古いと出たときは、`agy` を更新します |
 | サーバーの状態の「AWS の鍵か権限が合いません」「Keychain に鍵がありません」 | 「準備」の 1・2 の権限と、`monitor.toml` のサービス名・Keychain の項目を確かめます。鍵を入れ替えたときは、次の取得で読み直します |
 | サーバーの状態の「値を読めません」「監視の状態を読めません」「取得に失敗しました（コード）」 | AWS の応答か、状態ファイルの中身が想定と違います。括弧の中かログのコードで調べます（`NoSuchKey` は、状態ファイルの場所の誤りです）。読めたほうの値での判定は続けます |

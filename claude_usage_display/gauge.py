@@ -328,13 +328,13 @@ def paste_mark(image: Image.Image, mark: Image.Image, left: float, center_y: flo
 
 
 def load_icons(directory: str | Path) -> dict[str, Image.Image]:
-    """``directory`` の ``claude.png``・``gemini.png``・``reset.png`` を読む。無いものは飛ばす。周りの透明な余白は切り落とす。
+    """``directory`` の ``claude.png``・``codex.png`` などを読む。無いものは飛ばす。周りの透明な余白は切り落とす。
 
     ``reset`` は、5時間と週次の横棒の画面（pace）で「リセット」の文字の代わりに出す記号（2026-11-04。この Mac では
     SF Symbols の arrow.counterclockwise を白一色で書き出したもの。リポジトリには入れない）。
     """
     icons = {}
-    for name in ("claude", "gemini", "reset"):
+    for name in ("claude", "codex", "antigravity", "gemini", "reset"):
         path = Path(directory) / f"{name}.png"
         if path.is_file():
             try:
@@ -393,10 +393,24 @@ def render(snapshot: Snapshot | None, now: datetime, status: str | None = None,
     ``layout`` を渡すと、``size`` から決める配置の代わりに使う（``labels`` と枠の数は ``columns`` にそろえる）。
     """
     layout = layout or layout_for(size)
-    px, cpx, cpt = layout.px, layout.cpx, layout.cpt
-    width = layout.width
     meters = (snapshot.meters[:layout.columns] if snapshot
               else tuple(Meter(label, None, None) for label in labels[:layout.columns]))
+
+    def name_row(_image, draw, index, cx, baseline):
+        label = meters[index].label
+        draw.text((cx, baseline), label, fill=LABEL, anchor="ms",
+                  font=fit_font(label, layout.card_width - layout.px(CARD_PADDING) * 2, layout.cpt(SUBHEAD), 6))
+
+    return draw_rings(meters, now, layout, status, name_row,
+                      lambda image, draw: _header(image, draw, layout, HEADER_BASELINE, "Claude Code", snapshot, status,
+                                                  (icons or {}).get("claude"), layout.stamp))
+
+
+def draw_rings(meters: tuple[Meter, ...], now: datetime, layout: Layout, status: str | None, name_row,
+               header) -> Image.Image:
+    """リングを横に並べた画面。``name_row(image, draw, 番号, 横の中心, 基準線)`` が枠の名前を、``header(image, draw)`` が
+    見出しを描く。``status`` があれば、見出しの左にオレンジの丸を描く。"""
+    px, cpx, cpt = layout.px, layout.cpx, layout.cpt
     label_y, ring_y, caption_y, when_y, remain_y, _content_height = content_rows(layout)
 
     shapes = _Shapes(layout)
@@ -419,13 +433,11 @@ def render(snapshot: Snapshot | None, now: datetime, status: str | None = None,
     if not layout.cards:
         for line in dividers(layout):
             draw.line(line, fill=CARD, width=max(1, round(px(1))))
-    _header(image, draw, layout, HEADER_BASELINE, "Claude Code", snapshot, status, (icons or {}).get("claude"),
-            layout.stamp)
+    header(image, draw)
 
     inner = layout.card_width - px(CARD_PADDING) * 2
-    for (cx, origin), meter in zip(centers, meters):
-        draw.text((cx, origin + label_y), meter.label, font=fit_font(meter.label, inner, cpt(SUBHEAD), 6),
-                  fill=LABEL, anchor="ms")
+    for index, ((cx, origin), meter) in enumerate(zip(centers, meters)):
+        name_row(image, draw, index, cx, origin + label_y)
         percent = None if meter.percent is None else max(0.0, meter.percent)
         # 数字の基準線は、数字の大きさに比例して下げ、リングの中央に字の中ほどをそろえる
         _value(draw, cx, origin + ring_y + cpx(10) * layout.number / TITLE1, percent, layout,
